@@ -151,6 +151,19 @@ button{ cursor:pointer; }
 .note{ font-size:12px; color:var(--muted); line-height:1.5; margin:6px 2px 0; }
 .toast{ position:fixed; left:50%; transform:translateX(-50%); bottom:calc(96px + env(safe-area-inset-bottom,0px)); background:var(--hero); color:var(--heroInk); padding:10px 16px; border-radius:14px; font-size:14px; font-weight:700; z-index:20; max-width:90%; text-align:center; }
 .banner{ background:var(--soft); border-radius:14px; padding:10px 14px; font-size:13px; margin-bottom:12px; line-height:1.45; }
+.day .big{ font-size:36px; font-weight:700; margin:2px 0 8px; overflow-wrap:anywhere; }
+.day .lbl{ font-size:13px; font-weight:700; color:var(--muted); }
+.day h2{ margin:0 0 6px; font-size:18px; }
+.prow{ display:grid; grid-template-columns:minmax(0,1fr) 96px 62px; gap:8px; align-items:center; padding:6px 0; font-size:14px; font-weight:600; }
+.prow input{ height:44px; width:100%; min-width:0; border-radius:12px; border:1px solid var(--line); background:var(--bg); padding:0 10px; font-size:16px; font-weight:700; }
+.prow small{ font-size:12px; color:var(--muted); font-weight:700; }
+.pf{ display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr); gap:8px; padding:8px 0; font-size:14px; border-bottom:1px solid var(--line); }
+.pf:last-of-type{ border-bottom:0; }
+.pf span:not(:first-child){ text-align:right; font-weight:700; }
+.pf.h{ font-size:12px; color:var(--muted); }
+.check{ width:100%; min-height:44px; border:1px solid var(--line); border-radius:12px; background:var(--card); text-align:left; padding:8px 12px; font-size:13px; font-weight:600; margin-bottom:12px; display:flex; gap:10px; align-items:center; }
+.check i{ width:20px; height:20px; border-radius:6px; border:2px solid var(--muted); flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--bg); }
+.check.on i{ background:var(--ink); border-color:var(--ink); }
 .mebox{ text-align:center; padding:12px 4px 4px; }
 .mebox h2{ font-size:20px; margin:4px 0 6px; }
 .mebox p{ color:var(--muted); font-size:14px; margin:0 0 18px; line-height:1.5; }
@@ -228,8 +241,13 @@ const DEFAULT_CONFIG = () => ({
     {id:'q3', title:'Бензин', amount:50, cat:'car', who:'', type:'exp'},
     {id:'q4', title:'Обед', amount:12, cat:'cafe', who:'', type:'exp'}
   ],
-  recurring: []
+  recurring: [], plan: null, goals: []
 });
+/* обязательные платежи, которые предлагает мастер плана */
+const PLAN_EXP = [
+  ['p_home','Жильё','home'], ['p_power','Электричество и вода','home'], ['p_net','Интернет и связь','home'],
+  ['p_school','Школа и кружки','kids'], ['p_nursery','Садик','kids'], ['p_ins','Страховки','car'], ['p_sub','Подписки','fun']
+];
 
 /* ---------- утилиты ---------- */
 const pad = (n) => String(n).padStart(2, '0');
@@ -265,7 +283,7 @@ const I = {
 
 /* ---------- состояние ---------- */
 const S = {
-  tab: 'home', view: 'f', month: ym(new Date()),
+  tab: 'home', view: 'f', top: 'cat', month: ym(new Date()),
   tx: [], config: DEFAULT_CONFIG(),
   txReady: false, cfgReady: false,
   hist: {who:'all', type:'all', q:''},
@@ -370,6 +388,72 @@ const byCat = (list) => { const o = {}; list.forEach((t) => { if (t.type === 'ex
 const limitsTotal = () => Object.values(S.config.limits || {}).reduce((a, v) => a + (Number(v) || 0), 0);
 const daysLeft = (m) => { if (m !== ym(new Date())) return 0; return dim(m) - new Date().getDate() + 1; };
 
+/* ---------- план месяца и дневной лимит ----------
+   На жизнь = доходы по плану - обязательные платежи - сколько отложить.
+   В дневной лимит не входят регулярные (rec) и крупные (big) траты. */
+const everyday = (t) => t.type === 'exp' && !t.rec && !t.big;
+function planSum(recs, save){
+  let inc = 0, exp = 0;
+  (recs || S.config.recurring || []).forEach((r) => { const a = Number(r.amount) || 0; if (r.type === 'inc') inc += a; else exp += a; });
+  const sv = save == null ? Number((S.config.plan || {}).save) || 0 : save;
+  return {inc: inc, exp: exp, save: sv, pool: inc - exp - sv};
+}
+/* в первый месяц считаем только дни начиная со дня старта */
+function planFrom(m){ const st = (S.config.plan || {}).start || ''; return st.slice(0, 7) === m ? Number(st.slice(8, 10)) || 1 : 1; }
+const poolFor = (m) => planSum().pool * (dim(m) - planFrom(m) + 1) / dim(m);
+const lifeSpent = (m) => inMonth(m).filter((t) => everyday(t) && Number(t.date.slice(8, 10)) >= planFrom(m));
+function daily(){
+  if (!S.config.plan) return null;
+  const m = ym(new Date()), td = today(), left = daysLeft(m), l = lifeSpent(m);
+  const spent = sum(l.filter((t) => t.date === td), 'exp'), rest = sum(l.filter((t) => t.date !== td), 'exp');
+  const pool = poolFor(m), base = (pool - rest) / left, free = pool - rest - spent;
+  return {pool: pool, base: base, spent: spent, now: base - spent, free: free, left: left, next: left > 1 ? free / (left - 1) : 0};
+}
+function dayCard(){
+  if (S.month !== ym(new Date()) || !S.cfgReady) return '';
+  const d = daily();
+  if (!d) return '<section class="card day"><h2>Сколько можно тратить в день?</h2><p class="note" style="margin:0 0 12px">Впишите зарплаты, обязательные платежи и сколько хотите откладывать. Приложение само посчитает дневной лимит.</p><button class="primary" data-a="plan">Составить план</button></section>';
+  const tail = d.left > 1 ? 'Завтра и дальше по ' + money(Math.max(0, Math.floor(d.next))) + ' в день.' : 'Это последний день месяца.';
+  let h = '<section class="card day"><div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">' + (d.now >= 0 ? 'Сегодня ещё можно' : 'Сегодня сверх лимита') + '</span><button class="link" style="padding:4px 0" data-a="plan">План</button></div>';
+  if (d.pool <= 0) return h.replace('Сегодня сверх лимита', 'План не сходится').replace('Сегодня ещё можно', 'План не сходится') + '<p class="note">Обязательные платежи и накопления больше доходов. Откройте план и поправьте суммы.</p></section>';
+  const p = d.base > 0 ? Math.min(100, Math.round(d.spent / d.base * 100)) : 100;
+  h += '<div class="big display" style="color:var(--' + (d.now >= 0 ? 'ok' : 'warn') + ')">' + money(d.now >= 0 ? Math.floor(d.now) : Math.ceil(-d.now)) + '</div>'
+    + '<div class="bar"><i style="width:' + p + '%;background:var(--' + (d.now < 0 ? 'warn' : p > 85 ? 'amber' : 'ok') + ')"></i></div>'
+    + '<div class="note">Потрачено сегодня ' + money(d.spent) + (d.base > 0 ? ' из ' + money(Math.floor(d.base)) : '') + '. ' + tail + '</div>'
+    + '<div class="note">' + (d.free >= 0 ? 'На жизнь до конца месяца осталось ' + money(Math.floor(d.free)) : 'Деньги на жизнь в этом месяце превышены на ' + money(Math.ceil(-d.free))) + '.</div>';
+  return h + '</section>';
+}
+function planFact(){
+  const p = S.config.plan; if (!p || S.month < (p.start || '').slice(0, 7)) return '';
+  const r = planSum(), l = inMonth(S.month), ex = l.filter((t) => t.type === 'exp');
+  const f = {inc: sum(l, 'inc'), rec: sum(ex.filter((t) => t.rec), 'exp'), life: sum(lifeSpent(S.month), 'exp'), big: sum(ex.filter((t) => t.big && !t.rec), 'exp')};
+  const row = (n, a, b, bad) => '<div class="pf"><span>' + n + '</span><span style="color:var(--muted)">' + (a == null ? '–' : money(Math.round(a))) + '</span><span' + (bad ? ' style="color:var(--warn)"' : '') + '>' + (b < 0 ? '−' : '') + money(Math.round(b)) + '</span></div>';
+  const from = planFrom(S.month);
+  return '<div class="card"><h3>План и факт, вся семья</h3><div class="pf h"><span></span><span>План</span><span>Факт</span></div>'
+    + row('Доходы', r.inc, f.inc) + row('Обязательные', r.exp, f.rec, f.rec > r.exp) + row('На жизнь', Math.max(0, poolFor(S.month)), f.life, f.life > poolFor(S.month)) + row('Крупные покупки', null, f.big) + row('Отложить', r.save, f.inc - sum(l, 'exp'), f.inc > 0 && f.inc - sum(l, 'exp') < r.save)
+    + (from > 1 ? '<p class="note">Месяц неполный: траты на жизнь считаются с ' + from + '-го числа.</p>' : '') + '</div>';
+}
+function topCard(list, color){
+  let h = '<div class="card"><h3>Топ расходов</h3><div class="chips">' + [['cat','Категории'],['buy','Покупки'],['place','Где']].map(([k, n]) => '<button class="chip' + (S.top === k ? ' on' : '') + '" aria-pressed="' + (S.top === k) + '" data-a="top" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
+  if (S.top === 'cat') return h + catBars(list, color) + '</div>';
+  const ex = list.filter((t) => t.type === 'exp' && !t.rec);
+  if (S.top === 'buy'){
+    const a = ex.slice().sort((x, y) => y.amount - x.amount).slice(0, 10);
+    return h + (a.length ? a.map((t) => rowHtml(t, true)).join('') : '<div class="note">Покупок в этом месяце пока нет.</div>') + '</div>';
+  }
+  const g = {}; ex.forEach((t) => { const n = (t.note || '').trim(); if (!n) return; const k = n.toLowerCase(); g[k] = g[k] || {n: n, v: 0, c: 0}; g[k].v += Number(t.amount) || 0; g[k].c++; });
+  const a = Object.values(g).sort((x, y) => y.v - x.v).slice(0, 10);
+  return h + (a.length ? a.map((x) => '<div class="catrow"><span class="n" style="width:116px">' + esc(x.n) + (x.c > 1 ? ' ×' + x.c : '') + '</span><span class="t"><i style="width:' + Math.round(x.v / a[0].v * 100) + '%;background:var(--' + color + ')"></i></span><span class="v">' + money(x.v) + '</span></div>').join('') : '<div class="note">Пишите в комментарии магазин, например Lidl, и здесь появится рейтинг.</div>') + '</div>';
+}
+function goalsHtml(){
+  const g = S.config.goals || [];
+  return '<div class="sechead"><h2>Накопления</h2><button class="link" data-a="goal" data-id="">Добавить цель</button></div>'
+    + (g.length ? '<div class="envs">' + g.map((x) => { const p = x.target > 0 ? Math.min(100, Math.round(x.saved / x.target * 100)) : 0;
+      return '<button class="env" data-a="goal" data-id="' + esc(x.id) + '"><span class="h">' + esc(x.title) + '</span><b>' + money(x.saved) + '</b><div class="bar" style="height:6px"><i style="width:' + p + '%;background:var(--ok)"></i></div><small>' + p + '% от ' + money(x.target) + '</small></button>'; }).join('') + '</div>'
+      : '<div class="list"><div class="empty">Подушка, отпуск, крупная покупка: добавьте цель и отмечайте, сколько отложили.</div></div>')
+    + '<div class="sechead"><h2>Лимиты по категориям</h2></div>';
+}
+
 /* ---------- отрисовка ---------- */
 const app = document.getElementById('app');
 const tabbar = document.getElementById('tabbar');
@@ -398,14 +482,14 @@ function voiceBar(){
 function rowHtml(t, showDate){
   const c = cat(t.cat);
   const title = t.note ? esc(t.note) : c.n;
-  const meta = [c.n !== title ? c.n : '', WHO[t.who] || '', showDate ? dayLabel(t.date) : ''].filter(Boolean).join(', ');
+  const meta = [c.n !== title ? c.n : '', WHO[t.who] || '', t.big ? 'крупная' : '', showDate ? dayLabel(t.date) : ''].filter(Boolean).join(', ');
   return '<button class="row" data-a="edit" data-id="' + esc(t.id) + '">'
     + '<span class="av" style="background:var(--' + (t.who || 'f') + ')">' + (INI[t.who] || 'О') + '</span>'
     + '<span class="mid"><div class="ttl">' + title + (t.rec ? ' <span style="color:var(--muted);font-weight:600">↻</span>' : '') + '</div><div class="meta">' + esc(meta) + '</div></span>'
     + '<span class="amt' + (t.type === 'inc' ? ' inc' : '') + '">' + signed(t) + '</span></button>';
 }
 function catBars(list, colorVar){
-  const o = byCat(list); const arr = Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const o = byCat(list); const arr = Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 10);
   if (!arr.length) return '<div class="note">Расходов в этом месяце пока нет.</div>';
   const max = arr[0][1];
   return arr.map(([k, v]) => '<div class="catrow"><span class="n">' + cat(k).n + '</span><span class="t"><i style="width:' + Math.round(v / max * 100) + '%;background:var(--' + colorVar + ')"></i></span><span class="v">' + money(v) + '</span></div>').join('');
@@ -417,7 +501,7 @@ function viewHome(){
   const inc = sum(list, 'inc'), exp = sum(list, 'exp');
   const heroStyle = v === 'f' ? 'background:var(--hero);color:var(--heroInk)' : 'background:var(--' + v + ');color:var(--onAccent)';
   const lim = limitsTotal(); const dl = daysLeft(S.month);
-  let h = header('Семейный бюджет') + banners() + voiceBar();
+  let h = header('Семейный бюджет') + banners() + voiceBar() + dayCard();
   h += '<div class="seg" role="tablist">' + [['f','Семья'],['s','Сергей'],['i','Ирина']].map(([k, n]) => '<button role="tab" aria-selected="' + (v === k) + '" class="' + (v === k ? 'on' : '') + '" data-a="view" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
   h += '<section class="hero" style="' + heroStyle + '"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="lbl">Остаток за месяц' + (v === 'f' ? '' : ', ' + WHO[v]) + '</span>'
     + (dl ? '<span class="pill">' + dl + ' дн. до конца</span>' : '') + '</div>'
@@ -435,7 +519,7 @@ function viewHome(){
         + '<b>−' + money(e) + '</b><small>' + (k === 'f' ? 'общие расходы' : 'доход +' + money(n)) + '</small></button>';
     }).join('') + '</div>';
   }
-  h += '<div class="card"><h3>Куда уходят деньги</h3>' + catBars(list, v === 'f' ? 'ink' : v) + '</div>';
+  h += topCard(list, v === 'f' ? 'ink' : v);
   h += '<div class="sechead"><h2>Последние операции</h2><button class="link" data-a="tab" data-v="hist">Все</button></div>';
   const recent = list.slice().sort(sorter).slice(0, 6);
   if (!recent.length) h += '<div class="list"><div class="empty"><b>Пока пусто</b>Скажите трату в микрофон или нажмите «+» внизу. Чтобы просто потыкать, загрузите пример в настройках.</div></div>';
@@ -473,8 +557,8 @@ function histList(){
 function viewBudget(){
   const all = inMonth(S.month); const spent = byCat(all); const lim = S.config.limits || {};
   const total = limitsTotal(); const exp = sum(all, 'exp'); const dl = daysLeft(S.month);
-  let h = header('Бюджеты') + banners();
-  if (total > 0){
+  let h = header('Бюджеты') + banners() + dayCard();
+  if (total > 0 && !S.config.plan){
     const left = total - exp;
     h += '<section class="hero" style="background:var(--hero);color:var(--heroInk)">';
     if (dl){
@@ -484,9 +568,9 @@ function viewBudget(){
       h += '<span class="lbl">Итог месяца</span><div class="big display">' + (left >= 0 ? money(left) : '−' + money(-left)) + '</div><span class="lbl">' + (left >= 0 ? 'осталось от лимитов' : 'сверх лимитов') + '</span>';
     }
     h += '</section>';
-  } else {
-    h += '<div class="banner">Задайте месячный лимит хотя бы для 3–4 категорий, где деньги «утекают». Нажмите на конверт.</div>';
   }
+  h += goalsHtml();
+  if (!total) h += '<div class="banner">Необязательно. Хватит 2–3 категорий, где деньги «утекают», например кафе. Нажмите на карточку.</div>';
   h += '<div class="envs">' + CATS.exp.map((c) => {
     const s = spent[c.id] || 0; const l = Number(lim[c.id]) || 0;
     if (!l) return '<button class="env" data-a="limit" data-v="' + c.id + '"><span class="h">' + c.n + svg(c.d, 18) + '</span><b>' + (s ? '−' + money(s) : '€0') + '</b><small>Лимит не задан</small></button>';
@@ -513,6 +597,7 @@ function viewStats(){
   const cur = data[data.length - 1];
   if (cur.inc > 0){ const saved = cur.inc - cur.exp; h += '<div class="note" style="margin-top:10px">' + (saved >= 0 ? 'Отложено ' + money(saved) + ', это ' + Math.round(saved / cur.inc * 100) + '% дохода.' : 'Расходы больше доходов на ' + money(-saved) + '.') + '</div>'; }
   h += '</div>';
+  h += planFact();
   const all = inMonth(S.month);
   const e = {s: sum(all.filter((t) => t.who === 's'), 'exp'), i: sum(all.filter((t) => t.who === 'i'), 'exp'), f: sum(all.filter((t) => t.who === 'f'), 'exp')};
   const tot = e.s + e.i + e.f;
@@ -560,7 +645,7 @@ function renderMain(){
 function openTx(t, preset){
   if (!S.me){ toast('Нет доступа к базе: проверьте config.js.'); return; }
   if (t){
-    S.sheet = {kind:'tx', mode:'edit', id:t.id, rec:!!t.rec, type:t.type, amount:String(t.amount).replace('.', ','), who:t.who, cat:t.cat, date:t.date, note:t.note || '', confirm:false};
+    S.sheet = {kind:'tx', mode:'edit', id:t.id, rec:!!t.rec, type:t.type, amount:String(t.amount).replace('.', ','), who:t.who, cat:t.cat, date:t.date, note:t.note || '', big:!!t.big, confirm:false};
   } else {
     const d = S.month === ym(new Date()) ? today() : S.month + '-01';
     S.sheet = Object.assign({kind:'tx', mode:'new', type:'exp', amount:'', who:S.me || 'f', cat:'food', date:d, note:''}, preset || {});
@@ -582,6 +667,7 @@ function sheetTx(sh){
   h += '<div class="who3">' + ['s','i','f'].map((k) => '<button data-a="swho" data-v="' + k + '" style="' + (sh.who === k ? 'background:var(--' + k + ');border-color:var(--' + k + ');color:var(--onAccent)' : '') + '">' + WHO[k] + '</button>').join('') + '</div>';
   h += '<div class="catgrid">' + cats.map((c) => '<button class="' + (sh.cat === c.id ? 'on' : '') + '" data-a="scat" data-v="' + c.id + '" aria-pressed="' + (sh.cat === c.id) + '">' + svg(c.d, 20, 1.9) + '<span>' + c.n + '</span></button>').join('') + '</div>';
   h += '<div class="two"><label class="fld">Дата<input type="date" data-f="date" value="' + esc(sh.date) + '"></label><label class="fld">Комментарий<input type="text" data-f="note" maxlength="60" placeholder="Например, Lidl" value="' + esc(sh.note) + '"></label></div>';
+  if (sh.type === 'exp' && !sh.rec) h += '<button class="check' + (sh.big ? ' on' : '') + '" role="checkbox" aria-checked="' + !!sh.big + '" data-a="big"><i>' + (sh.big ? svg('M5 12l5 5 9-10', 14, 3) : '') + '</i>Крупная покупка, не считать в дневной лимит</button>';
   h += '<div class="keypad">' + ['1','2','3','4','5','6','7','8','9',',','0','del'].map((k) => '<button data-a="key" data-v="' + k + '" aria-label="' + (k === 'del' ? 'Стереть' : k) + '">' + (k === 'del' ? svg('M20 6H9l-6 6 6 6h11zM12 10l4 4M16 10l-4 4', 24) : k) + '</button>').join('') + '</div>';
   h += '<button class="primary" data-a="savetx"' + (parseAmt(sh.amount) > 0 ? '' : ' disabled') + '>' + (sh.mode === 'edit' ? 'Сохранить изменения' : 'Сохранить') + '</button>';
   return h;
@@ -592,6 +678,48 @@ function sheetLimit(sh){
     + '<label class="fld">Сумма в месяц, €<input type="number" inputmode="decimal" min="0" step="10" data-f="value" value="' + esc(sh.value) + '" placeholder="Например, 400"></label>'
     + '<p class="note">Лимит общий на семью и повторяется каждый месяц. Чтобы убрать лимит, оставьте поле пустым.</p>'
     + '<button class="primary" style="margin-top:14px" data-a="savelimit">Сохранить лимит</button>';
+}
+function openPlan(){
+  if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; }
+  const rec = S.config.recurring || []; const used = {}; const rows = [];
+  const push = (r) => { used[r.id] = 1; rows.push(r); };
+  ['s','i'].forEach((w) => { const r = rec.find((x) => x.type === 'inc' && x.cat === 'salary' && x.who === w); push(r ? Object.assign({}, r) : {id:'p_inc_' + w, title:'Зарплата', type:'inc', cat:'salary', who:w, amount:'', day:''}); });
+  rec.forEach((r) => { if (r.type === 'inc' && !used[r.id]) push(Object.assign({}, r)); });
+  PLAN_EXP.forEach(([id, t, c]) => { const r = rec.find((x) => x.id === id); push(r ? Object.assign({}, r) : {id:id, title:t, type:'exp', cat:c, who:'f', amount:'', day:1}); });
+  rec.forEach((r) => { if (!used[r.id]) push(Object.assign({}, r)); });
+  const sh = {kind:'plan', rows:rows, save:(S.config.plan || {}).save || ''};
+  rows.forEach((r, k) => { sh['pa' + k] = r.amount; sh['pd' + k] = r.day; });
+  S.sheet = sh; renderSheet();
+}
+const planRows = (sh) => sh.rows.map((r, k) => Object.assign({}, r, {amount:parseAmt(sh['pa' + k]), day:Math.round(Number(sh['pd' + k])) || 0}));
+function planOut(sh){
+  const r = planSum(planRows(sh), parseAmt(sh.save));
+  if (!r.inc) return 'Впишите хотя бы одну зарплату.';
+  if (r.pool <= 0) return '<b style="color:var(--warn)">Не сходится: не хватает ' + money(-r.pool) + '.</b> Уменьшите накопления или проверьте платежи.';
+  return 'На жизнь остаётся <b>' + money(r.pool) + '</b> в месяц, это примерно <b>' + money(Math.floor(r.pool / 30)) + ' в день</b> на семью.';
+}
+function sheetPlan(sh){
+  const line = (r, k) => '<div class="prow"><span>' + esc(r.title) + (r.type === 'inc' ? ', ' + WHO[r.who] : '') + '</span>'
+    + '<input id="pa' + k + '" type="number" inputmode="decimal" min="0" data-f="pa' + k + '" value="' + esc(sh['pa' + k]) + '" placeholder="€" aria-label="' + esc(r.title) + ', сумма">'
+    + '<input id="pd' + k + '" type="number" inputmode="numeric" min="1" max="31" data-f="pd' + k + '" value="' + esc(sh['pd' + k]) + '" placeholder="1–31" aria-label="' + esc(r.title) + ', день месяца"></div>';
+  const cols = '<div class="prow" style="padding:0"><small></small><small>Сумма, €</small><small>Число</small></div>';
+  const pick = (t) => sh.rows.map((r, k) => (r.type === 'inc') === t ? line(r, k) : '').join('');
+  return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">План месяца</span><span class="icon ghost"></span></div>'
+    + '<div class="card"><h3>1. Доходы</h3>' + cols + pick(true) + '</div>'
+    + '<div class="card"><h3>2. Обязательные платежи</h3><p class="note" style="margin:0 0 6px">Лишнее оставьте пустым. Для счетов за свет хватит средней суммы, потом поправите запись.</p>' + cols + pick(false) + '</div>'
+    + '<div class="card"><h3>3. Сколько откладывать</h3><label class="fld">В месяц, €<input id="psave" type="number" inputmode="decimal" min="0" data-f="save" value="' + esc(sh.save) + '" placeholder="0"></label></div>'
+    + '<div class="banner" id="planOut" aria-live="polite">' + planOut(sh) + '</div>'
+    + '<button class="primary" data-a="saveplan">Сохранить план</button>'
+    + '<p class="note">Зарплаты и платежи будут записываться сами каждый месяц в указанное число. Если число в этом месяце уже прошло, запись появится сразу.</p>';
+}
+function sheetGoal(sh){
+  return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">' + (sh.id ? 'Цель' : 'Новая цель') + '</span>' + (sh.id ? '<button class="icon danger" data-a="delgoal" aria-label="Удалить цель">' + svg(I.trash, 20) + '</button>' : '<span class="icon ghost"></span>') + '</div>'
+    + (sh.confirm ? '<div class="banner" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>Удалить эту цель?</span><button class="chip on" data-a="delgoalyes">Удалить</button></div>' : '')
+    + '<div class="form"><label class="fld full">Название<input id="gt" type="text" maxlength="30" data-f="gt" value="' + esc(sh.gt) + '" placeholder="Например, Отпуск"></label>'
+    + '<label class="fld">Нужно, €<input id="gg" type="number" inputmode="decimal" min="0" data-f="gg" value="' + esc(sh.gg) + '"></label>'
+    + '<label class="fld">Уже отложено, €<input id="gs" type="number" inputmode="decimal" min="0" data-f="gs" value="' + esc(sh.gs) + '"></label>'
+    + (sh.id ? '<label class="fld full">Добавить сейчас, €<input id="ga" type="number" inputmode="decimal" min="0" data-f="ga" value="' + esc(sh.ga) + '" placeholder="0"></label>' : '') + '</div>'
+    + '<p class="note">Это пометка, сколько уже накоплено. В расходы она не попадает.</p><button class="primary" style="margin-top:12px" data-a="savegoal">Сохранить</button>';
 }
 const SRC = {applepay:'Apple Pay', siri:'Siri', voice:'Голос'};
 function inboxParsed(it){ return parsePhrase(it.text, it.who || S.me); }
@@ -637,6 +765,7 @@ function sheetSettings(sh){
   let h = '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Настройки</span><span class="icon ghost"></span></div>';
   h += '<div class="card"><h3>Этот телефон</h3><div class="srow" style="border:0;padding-top:0"><span class="mid"><div>' + (WHO[S.me] || 'Не определён') + '</div><div class="meta">' + esc(S.user ? S.user.email : '') + '</div></span><button class="chip" data-a="logout">Выйти</button></div>'
     + '<div class="seg" style="margin:0">' + [['auto','Тема авто'],['light','Светлая'],['dark','Тёмная']].map(([k, n]) => '<button class="' + (theme === k ? 'on' : '') + '" data-a="theme" data-v="' + k + '">' + n + '</button>').join('') + '</div></div>';
+  h += '<div class="card"><h3>План месяца</h3><p class="note" style="margin:0">Зарплаты, обязательные платежи и накопления. Из них считается дневной лимит.</p><button class="secondary" data-a="plan">' + (S.config.plan ? 'Изменить план' : 'Составить план') + '</button></div>';
   // быстрые шаблоны
   h += '<div class="card"><h3>Быстрые шаблоны</h3><p class="note" style="margin:0 0 6px">Появляются кнопками при добавлении записи.</p>';
   (S.config.quick || []).forEach((q) => { h += '<div class="srow"><span class="mid"><div>' + esc(q.title) + '</div><div class="meta">' + (q.type === 'inc' ? 'Доход' : 'Расход') + ', ' + cat(q.cat).n + (q.amount ? ', ' + money(q.amount) : ', сумму вводить') + (q.who ? ', ' + WHO[q.who] : '') + '</div></span><button class="xbtn" data-a="delq" data-id="' + esc(q.id) + '" aria-label="Удалить шаблон">' + svg(I.close, 16) + '</button></div>'; });
@@ -668,7 +797,7 @@ function sheetSettings(sh){
 function renderSheet(){
   const sh = S.sheet;
   if (!sh){ sheetRoot.innerHTML = ''; document.body.style.overflow = ''; return; }
-  const body = sh.kind === 'tx' ? sheetTx(sh) : sh.kind === 'limit' ? sheetLimit(sh) : sh.kind === 'inbox' ? sheetInbox() : sheetSettings(sh);
+  const body = sh.kind === 'tx' ? sheetTx(sh) : sh.kind === 'limit' ? sheetLimit(sh) : sh.kind === 'inbox' ? sheetInbox() : sh.kind === 'plan' ? sheetPlan(sh) : sh.kind === 'goal' ? sheetGoal(sh) : sheetSettings(sh);
   const keep = sheetRoot.querySelector('.sheet'); const st = keep ? keep.scrollTop : 0;
   sheetRoot.innerHTML = '<div class="overlay" data-a="bgclose"><div class="sheet" role="dialog" aria-modal="true">' + body + '</div></div>';
   const ns = sheetRoot.querySelector('.sheet'); if (ns) ns.scrollTop = st;
@@ -687,7 +816,7 @@ async function loadDemo(){
   if (!S.me) return;
   toast('Загружаю пример…');
   const rows = [];
-  const add = (m, day, who, type, c, amount, note) => rows.push({id:'demo_' + m.replace('-', '') + '_' + rows.length, data:{amount:amount, type:type, who:who, cat:c, note:note, date:m + '-' + pad(Math.min(day, dim(m))), createdAt:Date.now() + rows.length, demo:true}});
+  const add = (m, day, who, type, c, amount, note) => rows.push({id:'demo_' + m.replace('-', '') + '_' + rows.length, data:{amount:amount, type:type, who:who, cat:c, note:note, date:m + '-' + pad(Math.min(day, dim(m))), createdAt:Date.now() + rows.length, demo:true, big:c === 'home' || note === 'Садик'}});
   const now = new Date(); const cm = ym(now); const td = now.getDate();
   for (let k = 2; k >= 0; k--){
     const m = shiftMonth(cm, -k); const lastDay = k === 0 ? td : dim(m); const f = 1 + (2 - k) * 0.05;
@@ -787,6 +916,7 @@ const A = {
     const prev = sh.mode === 'edit' ? S.tx.find((t) => t.id === id) : null;
     const data = {amount:amount, type:sh.type, who:sh.who, cat:sh.cat, date:sh.date || today(), note:(sh.note || '').trim().slice(0, 60), createdAt:prev && prev.createdAt ? prev.createdAt : Date.now(), by:S.me || ''};
     if (prev && prev.rec) data.rec = prev.rec;
+    if (sh.big && sh.type === 'exp' && !data.rec) data.big = true;
     if (prev && prev.demo) data.demo = true;
     const keepOpen = sh.mode === 'new';
     if (sh.fromInbox){ delInbox(sh.fromInbox); S.inbox = S.inbox.filter((x) => x.id !== sh.fromInbox); }
@@ -804,6 +934,37 @@ const A = {
     else ok = await delTx(sh.id);
     if (ok) toast('Запись удалена');
   },
+  top: (d) => { S.top = d.v; renderMain(); },
+  big: () => { S.sheet.big = !S.sheet.big; renderSheet(); },
+  plan: () => openPlan(),
+  saveplan: async () => {
+    if (!S.cfgReady || !S.txReady){ toast('Подождите секунду, база ещё загружается'); return; }
+    const sh = S.sheet; const rows = planRows(sh).filter((r) => r.amount > 0);
+    if (!rows.some((r) => r.type === 'inc')){ toast('Впишите хотя бы одну зарплату'); return; }
+    const bad = rows.find((r) => !(r.day >= 1 && r.day <= 31));
+    if (bad){ toast(bad.title + (bad.type === 'inc' ? ', ' + WHO[bad.who] : '') + ': укажите число от 1 до 31'); return; }
+    const old = {}; (S.config.recurring || []).forEach((r) => { old[r.id] = r; });
+    const m = ym(new Date());
+    S.config.recurring = rows;
+    S.config.plan = {save:parseAmt(sh.save), start:(S.config.plan || {}).start || today()};
+    closeSheet(); saveConfig(); toast('План сохранён');
+    /* сумма платежа изменилась: поправить запись этого месяца, если её не меняли руками */
+    for (const r of rows){
+      const o = old[r.id]; const t = o && S.tx.find((x) => x.id === 'rec_' + r.id + '_' + m.replace('-', ''));
+      if (t && !t.void && t.amount === o.amount && r.amount !== o.amount){ const c = Object.assign({}, t, {amount:r.amount}); delete c.id; await putTx(t.id, c); }
+    }
+    applyRecurring();
+  },
+  goal: (d) => { if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; } const g = (S.config.goals || []).find((x) => x.id === d.id); S.sheet = {kind:'goal', id:g ? g.id : '', gt:g ? g.title : '', gg:g ? g.target : '', gs:g ? g.saved : '', ga:'', confirm:false}; renderSheet(); },
+  savegoal: () => {
+    const sh = S.sheet; const t = (sh.gt || '').trim(); const target = parseAmt(sh.gg);
+    if (!t || !(target > 0)){ toast('Введите название и нужную сумму'); return; }
+    const g = {id:sh.id || uid('g'), title:t.slice(0, 30), target:target, saved:Math.round((parseAmt(sh.gs) + parseAmt(sh.ga)) * 100) / 100};
+    const l = (S.config.goals || []).slice(); const k = l.findIndex((x) => x.id === g.id); if (k >= 0) l[k] = g; else l.push(g);
+    S.config.goals = l; closeSheet(); saveConfig(); toast('Цель сохранена');
+  },
+  delgoal: () => { S.sheet.confirm = true; renderSheet(); },
+  delgoalyes: () => { const id = S.sheet.id; S.config.goals = (S.config.goals || []).filter((x) => x.id !== id); closeSheet(); saveConfig(); toast('Цель удалена'); },
   limit: (d) => { if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; } S.sheet = {kind:'limit', cat:d.v, value:(S.config.limits || {})[d.v] || ''}; renderSheet(); },
   savelimit: () => {
     const v = parseAmt(S.sheet.value); const l = Object.assign({}, S.config.limits || {});
@@ -849,7 +1010,7 @@ const onField = (e) => {
   const f = e.target.dataset && e.target.dataset.f; if (!f) return;
   if (f === 'vt'){ S.vt = e.target.value; return; }
   if (f === 'q'){ S.hist.q = e.target.value; const box = document.getElementById('histList'); if (box) box.innerHTML = histList(); return; }
-  if (S.sheet){ S.sheet[f] = e.target.value; if (f === 'rc' || f === 'qc' || f === 'qw' || f === 'rw') return; }
+  if (S.sheet){ S.sheet[f] = e.target.value; if (S.sheet.kind === 'plan'){ const o = document.getElementById('planOut'); if (o) o.innerHTML = planOut(S.sheet); } if (f === 'rc' || f === 'qc' || f === 'qw' || f === 'rw') return; }
 };
 document.addEventListener('input', onField);
 document.addEventListener('change', onField);
@@ -887,7 +1048,7 @@ onAuthStateChanged(auth, (user) => {
     renderMain(); applyRecurring();
   }, onErr));
   unsubs.push(onSnapshot(doc(fdb, 'config', 'main'), (snap) => {
-    if (snap.exists()){ const c = snap.data() || {}; S.config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : []}; }
+    if (snap.exists()){ const c = snap.data() || {}; S.config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : []}; }
     if (!snap.metadata.fromCache) S.cfgReady = true;
     renderMain(); applyRecurring();
   }, onErr));
