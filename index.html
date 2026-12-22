@@ -410,6 +410,20 @@ function daily(){
   const pool = poolFor(m), base = (pool - rest) / left, free = pool - rest - spent;
   return {pool: pool, base: base, spent: spent, now: base - spent, free: free, left: left, next: left > 1 ? free / (left - 1) : 0};
 }
+/* ---------- дневной лимит для страницы «Мой день» ----------
+   Адрес скрипта хранится только в базе (config/main, поле hub), в коде его нет. */
+const HUB_RX = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+let hubT = 0, hubSig = '';
+function hubSoon(){ clearTimeout(hubT); hubT = setTimeout(() => hubSend(false), 3000); }
+async function hubSend(force){
+  if (!HUB_RX.test(S.config.hub || '') || !S.txReady || !S.cfgReady || !navigator.onLine) return false;
+  const d = daily(); const m = ym(new Date()); const r2 = (n) => Math.round(n * 100) / 100;
+  const top = Object.entries(byCat(inMonth(m).filter((t) => !t.rec))).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => [cat(k).n, r2(v)]);
+  const body = {v: 1, day: today(), plan: d ? {now: r2(d.now), base: r2(d.base), spent: r2(d.spent), free: r2(d.free), nextPool: r2(poolFor(shiftMonth(m, 1)))} : null, top: top};
+  const sig = JSON.stringify(body); if (!force && sig === hubSig) return false;
+  body.at = new Date().toISOString();
+  try { await fetch(S.config.hub, {method: 'POST', mode: 'no-cors', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(body)}); hubSig = sig; return true; } catch (e) { return false; }
+}
 function dayCard(){
   if (S.month !== ym(new Date()) || (!S.cfgReady && !S.config.plan)) return '';
   const d = daily();
@@ -799,6 +813,7 @@ function sheetSettings(sh){
     + (demo ? '<button class="secondary" data-a="undemo">Удалить пример данных (' + demo + ')</button>' : '')
     + (sh.wipe ? '<button class="secondary danger" data-a="wipeyes">Точно удалить все записи и настройки?</button>' : '<button class="secondary danger" data-a="wipe">Удалить все данные</button>')
     + '</div>';
+  h += '<div class="card"><h3>Связь с «Мой день»</h3><p class="note" style="margin:0 0 8px">Вставьте адрес скрипта Google, и дневной лимит появится на странице «Мой день».</p><label class="fld">Адрес скрипта<input type="url" data-f="huburl" value="' + esc(sh.huburl == null ? S.config.hub || '' : sh.huburl) + '" placeholder="https://script.google.com/…/exec"></label><button class="secondary" data-a="savehub">Сохранить и отправить</button></div>';
   h += '<div class="card"><h3>Siri и Apple Pay</h3><p class="note" style="margin:0">Команды для iPhone настраиваются один раз, инструкция в SETUP.md, шаги 7–8. Ваш код для команды: <b>' + esc(S.me || '?') + '</b>.</p></div>';
   return h;
 }
@@ -945,6 +960,13 @@ const A = {
   top: (d) => { S.top = d.v; renderMain(); },
   big: () => { S.sheet.big = !S.sheet.big; renderSheet(); },
   plan: () => openPlan(),
+  savehub: async () => {
+    const u = String(S.sheet.huburl == null ? S.config.hub || '' : S.sheet.huburl).trim();
+    if (u && !HUB_RX.test(u)){ toast('Нужен адрес, который кончается на /exec'); return; }
+    if (!S.cfgReady){ toast('Нет связи с базой, попробуйте через несколько секунд'); return; }
+    S.config.hub = u; saveConfig(); if (!u){ toast('Связь отключена'); return; }
+    toast(await hubSend(true) ? 'Сохранено, лимит отправлен' : 'Сохранено, но отправить не вышло');
+  },
   manual: () => { S.sheet = {kind:'manual', mday:manual() || ''}; renderSheet(); },
   savemanual: () => {
     if (!S.cfgReady){ toast('Нет связи с базой, попробуйте через несколько секунд'); return; }
@@ -1061,12 +1083,12 @@ onAuthStateChanged(auth, (user) => {
   unsubs.push(onSnapshot(query(collection(fdb, 'tx'), orderBy('date', 'desc'), limit(5000)), {includeMetadataChanges: true}, (snap) => {
     S.tx = snap.docs.map((x) => Object.assign({}, x.data(), {id: x.id}));
     if (!snap.metadata.fromCache) S.txReady = true;
-    renderMain(); applyRecurring();
+    renderMain(); applyRecurring(); hubSoon();
   }, onErr));
   unsubs.push(onSnapshot(doc(fdb, 'config', 'main'), {includeMetadataChanges: true}, (snap) => {
-    if (snap.exists()){ const c = snap.data() || {}; S.config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : []}; }
+    if (snap.exists()){ const c = snap.data() || {}; S.config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : [], hub: c.hub || ''}; }
     if (!snap.metadata.fromCache) S.cfgReady = true;
-    renderMain(); applyRecurring();
+    renderMain(); applyRecurring(); hubSoon();
   }, onErr));
   unsubs.push(onSnapshot(collection(fdb, 'inbox'), (snap) => {
     S.inbox = snap.docs.map((x) => Object.assign({}, x.data(), {id: x.id}));
