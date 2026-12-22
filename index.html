@@ -400,7 +400,8 @@ function planSum(recs, save){
 }
 /* в первый месяц считаем только дни начиная со дня старта */
 function planFrom(m){ const st = (S.config.plan || {}).start || ''; return st.slice(0, 7) === m ? Number(st.slice(8, 10)) || 1 : 1; }
-const poolFor = (m) => planSum().pool * (dim(m) - planFrom(m) + 1) / dim(m);
+const manual = () => Number((S.config.plan || {}).manual) || 0; /* лимит в день, заданный вручную */
+const poolFor = (m) => manual() ? manual() * (dim(m) - planFrom(m) + 1) : planSum().pool * (dim(m) - planFrom(m) + 1) / dim(m);
 const lifeSpent = (m) => inMonth(m).filter((t) => everyday(t) && Number(t.date.slice(8, 10)) >= planFrom(m));
 function daily(){
   if (!S.config.plan) return null;
@@ -410,11 +411,11 @@ function daily(){
   return {pool: pool, base: base, spent: spent, now: base - spent, free: free, left: left, next: left > 1 ? free / (left - 1) : 0};
 }
 function dayCard(){
-  if (S.month !== ym(new Date()) || !S.cfgReady) return '';
+  if (S.month !== ym(new Date()) || (!S.cfgReady && !S.config.plan)) return '';
   const d = daily();
-  if (!d) return '<section class="card day"><h2>Сколько можно тратить в день?</h2><p class="note" style="margin:0 0 12px">Впишите зарплаты, обязательные платежи и сколько хотите откладывать. Приложение само посчитает дневной лимит.</p><button class="primary" data-a="plan">Составить план</button></section>';
+  if (!d) return '<section class="card day"><h2>Сколько можно тратить в день?</h2><p class="note" style="margin:0 0 12px">Впишите зарплаты, обязательные платежи и сколько хотите откладывать. Приложение само посчитает дневной лимит.</p><button class="primary" data-a="plan">Составить план</button><button class="secondary" data-a="manual">Просто задать лимит в день</button></section>';
   const tail = d.left > 1 ? 'Завтра и дальше по ' + money(Math.max(0, Math.floor(d.next))) + ' в день.' : 'Это последний день месяца.';
-  let h = '<section class="card day"><div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">' + (d.now >= 0 ? 'Сегодня ещё можно' : 'Сегодня сверх лимита') + '</span><button class="link" style="padding:4px 0" data-a="plan">План</button></div>';
+  let h = '<section class="card day"><div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">' + (d.now >= 0 ? 'Сегодня ещё можно' : 'Сегодня сверх лимита') + '</span><button class="link" style="padding:4px 0" data-a="' + (manual() ? 'manual' : 'plan') + '">Изменить</button></div>';
   if (d.pool <= 0) return h.replace('Сегодня сверх лимита', 'План не сходится').replace('Сегодня ещё можно', 'План не сходится') + '<p class="note">Обязательные платежи и накопления больше доходов. Откройте план и поправьте суммы.</p></section>';
   const p = d.base > 0 ? Math.min(100, Math.round(d.spent / d.base * 100)) : 100;
   h += '<div class="big display" style="color:var(--' + (d.now >= 0 ? 'ok' : 'warn') + ')">' + money(d.now >= 0 ? Math.floor(d.now) : Math.ceil(-d.now)) + '</div>'
@@ -430,7 +431,7 @@ function planFact(){
   const row = (n, a, b, bad) => '<div class="pf"><span>' + n + '</span><span style="color:var(--muted)">' + (a == null ? '–' : money(Math.round(a))) + '</span><span' + (bad ? ' style="color:var(--warn)"' : '') + '>' + (b < 0 ? '−' : '') + money(Math.round(b)) + '</span></div>';
   const from = planFrom(S.month);
   return '<div class="card"><h3>План и факт, вся семья</h3><div class="pf h"><span></span><span>План</span><span>Факт</span></div>'
-    + row('Доходы', r.inc, f.inc) + row('Обязательные', r.exp, f.rec, f.rec > r.exp) + row('На жизнь', Math.max(0, poolFor(S.month)), f.life, f.life > poolFor(S.month)) + row('Крупные покупки', null, f.big) + row('Отложить', r.save, f.inc - sum(l, 'exp'), f.inc > 0 && f.inc - sum(l, 'exp') < r.save)
+    + row('Доходы', r.inc || null, f.inc) + row('Обязательные', r.exp || null, f.rec, f.rec > r.exp) + row('На жизнь', Math.max(0, poolFor(S.month)), f.life, f.life > poolFor(S.month)) + row('Крупные покупки', null, f.big) + row('Отложить', manual() ? null : r.save, f.inc - sum(l, 'exp'), f.inc > 0 && !manual() && f.inc - sum(l, 'exp') < r.save)
     + (from > 1 ? '<p class="note">Месяц неполный: траты на жизнь считаются с ' + from + '-го числа.</p>' : '') + '</div>';
 }
 function topCard(list, color){
@@ -712,6 +713,13 @@ function sheetPlan(sh){
     + '<button class="primary" data-a="saveplan">Сохранить план</button>'
     + '<p class="note">Зарплаты и платежи будут записываться сами каждый месяц в указанное число. Если число в этом месяце уже прошло, запись появится сразу.</p>';
 }
+function sheetManual(sh){
+  return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Лимит в день</span><span class="icon ghost"></span></div>'
+    + '<label class="fld">Сколько семья может тратить в день, €<input id="mday" type="number" inputmode="decimal" min="0" data-f="mday" value="' + esc(sh.mday) + '" placeholder="Например, 60"></label>'
+    + '<p class="note">Продукты, кафе, бензин и прочее на каждый день. Жильё, садик и крупные покупки сюда не входят. Не потратили сегодня – остаток перейдёт на следующие дни.</p>'
+    + '<button class="primary" style="margin-top:14px" data-a="savemanual">Сохранить</button>'
+    + '<button class="secondary" data-a="plan">Лучше посчитать по плану</button>';
+}
 function sheetGoal(sh){
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">' + (sh.id ? 'Цель' : 'Новая цель') + '</span>' + (sh.id ? '<button class="icon danger" data-a="delgoal" aria-label="Удалить цель">' + svg(I.trash, 20) + '</button>' : '<span class="icon ghost"></span>') + '</div>'
     + (sh.confirm ? '<div class="banner" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>Удалить эту цель?</span><button class="chip on" data-a="delgoalyes">Удалить</button></div>' : '')
@@ -797,7 +805,7 @@ function sheetSettings(sh){
 function renderSheet(){
   const sh = S.sheet;
   if (!sh){ sheetRoot.innerHTML = ''; document.body.style.overflow = ''; return; }
-  const body = sh.kind === 'tx' ? sheetTx(sh) : sh.kind === 'limit' ? sheetLimit(sh) : sh.kind === 'inbox' ? sheetInbox() : sh.kind === 'plan' ? sheetPlan(sh) : sh.kind === 'goal' ? sheetGoal(sh) : sheetSettings(sh);
+  const body = sh.kind === 'tx' ? sheetTx(sh) : sh.kind === 'limit' ? sheetLimit(sh) : sh.kind === 'inbox' ? sheetInbox() : sh.kind === 'plan' ? sheetPlan(sh) : sh.kind === 'goal' ? sheetGoal(sh) : sh.kind === 'manual' ? sheetManual(sh) : sheetSettings(sh);
   const keep = sheetRoot.querySelector('.sheet'); const st = keep ? keep.scrollTop : 0;
   sheetRoot.innerHTML = '<div class="overlay" data-a="bgclose"><div class="sheet" role="dialog" aria-modal="true">' + body + '</div></div>';
   const ns = sheetRoot.querySelector('.sheet'); if (ns) ns.scrollTop = st;
@@ -937,6 +945,14 @@ const A = {
   top: (d) => { S.top = d.v; renderMain(); },
   big: () => { S.sheet.big = !S.sheet.big; renderSheet(); },
   plan: () => openPlan(),
+  manual: () => { S.sheet = {kind:'manual', mday:manual() || ''}; renderSheet(); },
+  savemanual: () => {
+    if (!S.cfgReady){ toast('Нет связи с базой, попробуйте через несколько секунд'); return; }
+    const v = parseAmt(S.sheet.mday); if (!(v > 0)){ toast('Введите сумму в день'); return; }
+    const p = S.config.plan || {};
+    S.config.plan = {save:p.save || 0, start:p.start || today(), manual:v};
+    closeSheet(); saveConfig(); toast('Лимит сохранён');
+  },
   saveplan: async () => {
     if (!S.cfgReady || !S.txReady){ toast('Подождите секунду, база ещё загружается'); return; }
     const sh = S.sheet; const rows = planRows(sh).filter((r) => r.amount > 0);
@@ -1042,12 +1058,12 @@ onAuthStateChanged(auth, (user) => {
   app.innerHTML = '';
   renderMain();
   if (!S.me) return;
-  unsubs.push(onSnapshot(query(collection(fdb, 'tx'), orderBy('date', 'desc'), limit(5000)), (snap) => {
+  unsubs.push(onSnapshot(query(collection(fdb, 'tx'), orderBy('date', 'desc'), limit(5000)), {includeMetadataChanges: true}, (snap) => {
     S.tx = snap.docs.map((x) => Object.assign({}, x.data(), {id: x.id}));
     if (!snap.metadata.fromCache) S.txReady = true;
     renderMain(); applyRecurring();
   }, onErr));
-  unsubs.push(onSnapshot(doc(fdb, 'config', 'main'), (snap) => {
+  unsubs.push(onSnapshot(doc(fdb, 'config', 'main'), {includeMetadataChanges: true}, (snap) => {
     if (snap.exists()){ const c = snap.data() || {}; S.config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : []}; }
     if (!snap.metadata.fromCache) S.cfgReady = true;
     renderMain(); applyRecurring();
