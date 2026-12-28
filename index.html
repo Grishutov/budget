@@ -125,6 +125,8 @@ button{ cursor:pointer; }
 .shead{ display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
 .shead .st{ font-size:16px; font-weight:800; }
 .amount{ text-align:center; font-size:42px; font-weight:700; margin:6px 0 12px; overflow-wrap:anywhere; }
+
+.wal button{ display:flex; align-items:center; justify-content:center; gap:6px; }
 .who3{ display:flex; gap:8px; margin-bottom:12px; }
 .who3 button{ flex:1; height:44px; border-radius:14px; border:2px solid var(--line); background:var(--card); font-weight:800; font-size:14px; }
 .catgrid{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; margin-bottom:12px; }
@@ -231,7 +233,7 @@ const CATS = {
 };
 const ALLCATS = CATS.exp.concat(CATS.inc);
 const cat = (id) => ALLCATS.find((c) => c.id === id) || {id:id, n:'Другое', d:DOTS};
-const WHO = {s:'Сергей', i:'Ирина', f:'Общее'};
+const WHO = {s:'Сергей', i:'Ирина', f:'Общее', m:'Только я'};
 const INI = {s:'С', i:'И', f:'О'};
 const DEFAULT_CONFIG = () => ({
   limits: {},
@@ -248,6 +250,8 @@ const PLAN_EXP = [
   ['p_home','Жильё','home'], ['p_power','Электричество и вода','home'], ['p_net','Интернет и связь','home'],
   ['p_school','Школа и кружки','kids'], ['p_nursery','Садик','kids'], ['p_ins','Страховки','car'], ['p_sub','Подписки','fun']
 ];
+
+const PLAN_MY = [['m_share','Взнос в общий бюджет','home'], ['m_net','Связь и подписки','fun'], ['m_car','Машина','car'], ['m_loan','Кредит или рассрочка','other']];
 
 /* ---------- утилиты ---------- */
 const pad = (n) => String(n).padStart(2, '0');
@@ -274,7 +278,7 @@ const dayLabel = (d) => {
   return new Date(yy, mm - 1, dd).toLocaleDateString('ru-RU', {day:'numeric', month:'long'});
 };
 const I = {
-  back:'M15 5l-7 7 7 7', close:'M6 6l12 12M18 6L6 18', trash:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
+  lock:'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', back:'M15 5l-7 7 7 7', close:'M6 6l12 12M18 6L6 18', trash:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   gear:'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1',
   home:'M3 11l9-7 9 7M5 10v10h14V10', list:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   env:'M3 6h18v13H3zM3 8l9 6 9-6', chart:'M4 20V10M10 20V4M16 20v-7M22 20H2', plus:'M12 5v14M5 12h14',
@@ -283,14 +287,29 @@ const I = {
 
 /* ---------- состояние ---------- */
 const S = {
-  tab: 'home', view: 'f', top: 'cat', month: ym(new Date()),
-  tx: [], config: DEFAULT_CONFIG(),
-  txReady: false, cfgReady: false,
+  scope: lsGet('fb_scope') === 'm' ? 'm' : 'f', tab: 'home', view: 'f', top: 'cat', month: ym(new Date()),
   hist: {who:'all', type:'all', q:''},
   sheet: null, toast: '', me: '', user: null, readOnly: false, mode: 'connecting', inbox: [], listening: false, vt: '', pending: false, online: navigator.onLine
 };
+/* ---------- два кошелька ----------
+   f – общий, его видят оба; m – личный, в базе лежит в private/{uid} и по правилам Firestore открыт только владельцу.
+   S.tx, S.config, S.txReady и S.cfgReady всегда относятся к текущему кошельку cur. */
+const emptyW = () => ({tx: [], config: DEFAULT_CONFIG(), txReady: false, cfgReady: false, denied: false, rec: ''});
+const W = {f: emptyW(), m: emptyW()};
+let cur = lsGet('fb_scope') === 'm' ? 'm' : 'f';
+['tx', 'config', 'txReady', 'cfgReady'].forEach((k) => Object.defineProperty(S, k, {get: () => W[cur][k], set: (v) => { W[cur][k] = v; }}));
+/* только синхронные функции: внутри не должно быть await */
+const inW = (w, fn) => { const o = cur; cur = w; try { return fn(); } finally { cur = o; } };
+const mine = () => cur === 'm';
+const col = (c) => cur === 'm' ? 'private/' + S.user.uid + '/' + c : c;
+const meNow = () => mine() ? 'm' : S.me;
+const wOf = (who) => who === 'm' ? 'm' : 'f';
+function wReady(w){
+  if (W[w].denied){ toast('Личный кошелёк не открылся: нет доступа к базе'); return false; }
+  if (!W[w].cfgReady){ toast('Нет связи с базой, попробуйте через несколько секунд'); return false; }
+  return true;
+}
 let fdb = null, auth = null, unsubs = [];
-let recDone = '';
 
 /* ---------- хранилище (Firebase) ---------- */
 function onErr(e){
@@ -301,15 +320,15 @@ function onErr(e){
 }
 function putTx(id, data){
   const row = Object.assign({}, data); delete row.id;
-  setDoc(doc(fdb, 'tx', id), row).catch(onErr);
+  setDoc(doc(fdb, col('tx'), id), row).catch(onErr);
   return true;
 }
-function delTx(id){ deleteDoc(doc(fdb, 'tx', id)).catch(onErr); return true; }
+function delTx(id){ deleteDoc(doc(fdb, col('tx'), id)).catch(onErr); return true; }
 function delInbox(id){ deleteDoc(doc(fdb, 'inbox', id)).catch(onErr); }
 function saveConfig(){
   const data = JSON.parse(JSON.stringify(S.config));
-  renderMain();
-  setDoc(doc(fdb, 'config', 'main'), data).catch(onErr);
+  if (cur === S.scope) renderMain();
+  setDoc(doc(fdb, col('config'), 'main'), data).catch(onErr);
 }
 async function batchWrite(ops){
   for (let k = 0; k < ops.length; k += 400){
@@ -336,7 +355,7 @@ const KW_INC = [
   ['refund', /(возврат|вернул|долг|к[эе]шб[эе]к|cashback)/], ['gift', /(подар)/]
 ];
 const INC_RX = /(^|[^а-яё])(доход|получил|получила|пришл|зарплат|аванс|преми|возврат|вернул|вернули|к[эе]шб[эе]к|подработ)/;
-const STOP = new Set(['расход','расходы','затраты','затрата','потратил','потратила','потрачено','купил','купила','оплатил','оплатила','заплатил','заплатила','доход','получил','получила','за','на','в','во','и','с','евро','евр','eur','euro','€','общее','общие','общий','общая','сергей','сергея','ирина','ирины','запиши','записать','добавь','трата','траты']);
+const STOP = new Set(['расход','расходы','затраты','затрата','потратил','потратила','потрачено','купил','купила','оплатил','оплатила','заплатил','заплатила','доход','получил','получила','за','на','в','во','и','с','евро','евр','eur','euro','€','общее','общие','общий','общая','личное','лично','личная','личный','сергей','сергея','ирина','ирины','запиши','записать','добавь','трата','траты']);
 function learned(){
   const m = {};
   live().forEach((t) => { const w = (t.note || '').toLowerCase().split(/[^a-zа-яё0-9&]+/i)[0]; if (w && w.length >= 3){ const k = w + '|' + t.type; m[k] = m[k] || {}; m[k][t.cat] = (m[k][t.cat] || 0) + 1; } });
@@ -351,7 +370,7 @@ function parsePhrase(text, defWho){
   const amount = m ? parseAmt(m[0]) : 0;
   const type = INC_RX.test(t) ? 'inc' : 'exp';
   let who = defWho || 'f';
-  if (/общ/.test(t)) who = 'f'; else if (/(сергей|сергея|серег|сереж)/.test(t)) who = 's'; else if (/(ирин|\bира\b)/.test(t)) who = 'i';
+  if (/общ/.test(t)) who = 'f'; else if (/(^|\s)(личн|только я)/.test(t)) who = 'm'; else if (/(сергей|сергея|серег|сереж)/.test(t)) who = 's'; else if (/(ирин|\bира\b)/.test(t)) who = 'i';
   const words = t.replace(/\d+(?:[.,]\d+)?/g, ' ').split(/[^a-zа-я0-9&]+/i).filter((w) => w && !STOP.has(w));
   const L = learned(); let c = '';
   for (const w of words){ if (L[w + '|' + type]){ c = L[w + '|' + type]; break; } }
@@ -364,24 +383,25 @@ function parsePhrase(text, defWho){
 }
 
 /* ---------- регулярные платежи ---------- */
-async function applyRecurring(){
+function applyRecurring(){
   if (!S.txReady || !S.cfgReady || S.readOnly) return;
   const now = new Date(); const m = ym(now); const key = m + ':' + JSON.stringify(S.config.recurring);
-  if (recDone === key) return;
-  recDone = key;
+  if (W[cur].rec === key) return;
+  W[cur].rec = key;
   for (const r of S.config.recurring){
     if (!r || !(r.amount > 0)) continue;
     const day = Math.min(Number(r.day) || 1, dim(m));
     if (day > now.getDate()) continue;
     const id = 'rec_' + r.id + '_' + m.replace('-', '');
     if (S.tx.some((t) => t.id === id)) continue;
-    await putTx(id, {amount:r.amount, type:r.type || 'exp', who:r.who || 'f', cat:r.cat, note:r.title || '', date:m + '-' + pad(day), createdAt:Date.now(), rec:r.id});
+    putTx(id, {amount:r.amount, type:r.type || 'exp', who:r.who || 'f', cat:r.cat, note:r.title || '', date:m + '-' + pad(day), createdAt:Date.now(), rec:r.id});
   }
 }
 
 /* ---------- расчёты ---------- */
 const live = () => S.tx.filter((t) => !t.void);
 const inMonth = (m) => live().filter((t) => (t.date || '').slice(0, 7) === m);
+const viewNow = () => mine() ? 'f' : S.view;
 const forView = (list, v) => v === 'f' ? list : list.filter((t) => t.who === v);
 const sum = (list, type) => list.reduce((a, t) => a + (t.type === type ? Number(t.amount) || 0 : 0), 0);
 const byCat = (list) => { const o = {}; list.forEach((t) => { if (t.type === 'exp') o[t.cat] = (o[t.cat] || 0) + (Number(t.amount) || 0); }); return o; };
@@ -389,19 +409,20 @@ const limitsTotal = () => Object.values(S.config.limits || {}).reduce((a, v) => 
 const daysLeft = (m) => { if (m !== ym(new Date())) return 0; return dim(m) - new Date().getDate() + 1; };
 
 /* ---------- план месяца и дневной лимит ----------
-   На жизнь = доходы по плану - обязательные платежи - сколько отложить.
+   На жизнь = доходы по плану - обязательные платежи - цели со сроком - сколько ещё отложить.
    В дневной лимит не входят регулярные (rec) и крупные (big) траты. */
 const everyday = (t) => t.type === 'exp' && !t.rec && !t.big;
 function planSum(recs, save){
   let inc = 0, exp = 0;
   (recs || S.config.recurring || []).forEach((r) => { const a = Number(r.amount) || 0; if (r.type === 'inc') inc += a; else exp += a; });
   const sv = save == null ? Number((S.config.plan || {}).save) || 0 : save;
-  return {inc: inc, exp: exp, save: sv, pool: inc - exp - sv};
+  const goals = goalsMonth();
+  return {inc: inc, exp: exp, save: sv, goals: goals, pool: inc - exp - sv - goals};
 }
 /* в первый месяц считаем только дни начиная со дня старта */
 function planFrom(m){ const st = (S.config.plan || {}).start || ''; return st.slice(0, 7) === m ? Number(st.slice(8, 10)) || 1 : 1; }
 const manual = () => Number((S.config.plan || {}).manual) || 0; /* лимит в день, заданный вручную */
-const poolFor = (m) => manual() ? manual() * (dim(m) - planFrom(m) + 1) : planSum().pool * (dim(m) - planFrom(m) + 1) / dim(m);
+const poolFor = (m) => { const n = dim(m) - planFrom(m) + 1; return manual() ? manual() * n - goalsMonth() * n / dim(m) : planSum().pool * n / dim(m); };
 const lifeSpent = (m) => inMonth(m).filter((t) => everyday(t) && Number(t.date.slice(8, 10)) >= planFrom(m));
 function daily(){
   if (!S.config.plan) return null;
@@ -415,19 +436,31 @@ function daily(){
 const HUB_RX = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
 let hubT = 0, hubSig = '';
 function hubSoon(){ clearTimeout(hubT); hubT = setTimeout(() => hubSend(false), 3000); }
-async function hubSend(force){
-  if (!HUB_RX.test(S.config.hub || '') || !S.txReady || !S.cfgReady || !navigator.onLine) return false;
+const hubUrl = () => W.m.config.hub || W.f.config.hub || '';
+/* адрес раньше лежал в общих настройках: переносим к Сергею, чтобы с телефона Ирины туда не уходил семейный лимит */
+function hubMove(){
+  const u = W.f.config.hub; if (!u || S.me !== 's' || !W.f.cfgReady || !W.m.cfgReady || W.m.denied) return;
+  if (!W.m.config.hub) inW('m', () => { S.config.hub = u; saveConfig(); });
+  inW('f', () => { S.config.hub = ''; saveConfig(); });
+}
+/* личный лимит, если он задан, иначе общий */
+function hubBody(){
   const d = daily(); const m = ym(new Date()); const r2 = (n) => Math.round(n * 100) / 100;
   const top = Object.entries(byCat(inMonth(m).filter((t) => !t.rec))).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => [cat(k).n, r2(v)]);
-  const body = {v: 1, day: today(), plan: d ? {now: r2(d.now), base: r2(d.base), spent: r2(d.spent), free: r2(d.free), nextPool: r2(poolFor(shiftMonth(m, 1)))} : null, top: top};
+  return {v: 1, day: today(), plan: d ? {now: r2(d.now), base: r2(d.base), spent: r2(d.spent), free: r2(d.free), nextPool: r2(poolFor(shiftMonth(m, 1)))} : null, top: top};
+}
+async function hubSend(force){
+  const url = hubUrl(); const ok = (w) => w.txReady && w.cfgReady;
+  if (!HUB_RX.test(url) || S.me !== 's' || !ok(W.f) || !(ok(W.m) || W.m.denied) || !navigator.onLine) return false;
+  const body = inW(W.m.config.plan ? 'm' : 'f', hubBody);
   const sig = JSON.stringify(body); if (!force && sig === hubSig) return false;
   body.at = new Date().toISOString();
-  try { await fetch(S.config.hub, {method: 'POST', mode: 'no-cors', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(body)}); hubSig = sig; return true; } catch (e) { return false; }
+  try { await fetch(url, {method: 'POST', mode: 'no-cors', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(body)}); hubSig = sig; return true; } catch (e) { return false; }
 }
 function dayCard(){
   if (S.month !== ym(new Date()) || (!S.cfgReady && !S.config.plan)) return '';
   const d = daily();
-  if (!d) return '<section class="card day"><h2>Сколько можно тратить в день?</h2><p class="note" style="margin:0 0 12px">Впишите зарплаты, обязательные платежи и сколько хотите откладывать. Приложение само посчитает дневной лимит.</p><button class="primary" data-a="plan">Составить план</button><button class="secondary" data-a="manual">Просто задать лимит в день</button></section>';
+  if (!d) return '<section class="card day"><h2>' + (mine() ? 'Сколько я могу тратить в день?' : 'Сколько можно тратить в день?') + '</h2><p class="note" style="margin:0 0 12px">' + (mine() ? 'Впишите зарплату, взнос в общий бюджет и свои платежи. Цели со сроком вычтутся сами.' : 'Впишите взносы или зарплаты, обязательные платежи и сколько хотите откладывать. Приложение само посчитает дневной лимит.') + '</p><button class="primary" data-a="plan">Составить план</button><button class="secondary" data-a="manual">Просто задать лимит в день</button></section>';
   const tail = d.left > 1 ? 'Завтра и дальше по ' + money(Math.max(0, Math.floor(d.next))) + ' в день.' : 'Это последний день месяца.';
   let h = '<section class="card day"><div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">' + (d.now >= 0 ? 'Сегодня ещё можно' : 'Сегодня сверх лимита') + '</span><button class="link" style="padding:4px 0" data-a="' + (manual() ? 'manual' : 'plan') + '">Изменить</button></div>';
   if (d.pool <= 0) return h.replace('Сегодня сверх лимита', 'План не сходится').replace('Сегодня ещё можно', 'План не сходится') + '<p class="note">Обязательные платежи и накопления больше доходов. Откройте план и поправьте суммы.</p></section>';
@@ -436,6 +469,7 @@ function dayCard(){
     + '<div class="bar"><i style="width:' + p + '%;background:var(--' + (d.now < 0 ? 'warn' : p > 85 ? 'amber' : 'ok') + ')"></i></div>'
     + '<div class="note">Потрачено сегодня ' + money(d.spent) + (d.base > 0 ? ' из ' + money(Math.floor(d.base)) : '') + '. ' + tail + '</div>'
     + '<div class="note">' + (d.free >= 0 ? 'На жизнь до конца месяца осталось ' + money(Math.floor(d.free)) : 'Деньги на жизнь в этом месяце превышены на ' + money(Math.ceil(-d.free))) + '.</div>';
+  if (goalsMonth()) h += '<div class="note">Взнос на цели уже вычтен: ' + money(goalsMonth()) + ' в месяц.</div>';
   return h + '</section>';
 }
 function planFact(){
@@ -444,8 +478,8 @@ function planFact(){
   const f = {inc: sum(l, 'inc'), rec: sum(ex.filter((t) => t.rec), 'exp'), life: sum(lifeSpent(S.month), 'exp'), big: sum(ex.filter((t) => t.big && !t.rec), 'exp')};
   const row = (n, a, b, bad) => '<div class="pf"><span>' + n + '</span><span style="color:var(--muted)">' + (a == null ? '–' : money(Math.round(a))) + '</span><span' + (bad ? ' style="color:var(--warn)"' : '') + '>' + (b < 0 ? '−' : '') + money(Math.round(b)) + '</span></div>';
   const from = planFrom(S.month);
-  return '<div class="card"><h3>План и факт, вся семья</h3><div class="pf h"><span></span><span>План</span><span>Факт</span></div>'
-    + row('Доходы', r.inc || null, f.inc) + row('Обязательные', r.exp || null, f.rec, f.rec > r.exp) + row('На жизнь', Math.max(0, poolFor(S.month)), f.life, f.life > poolFor(S.month)) + row('Крупные покупки', null, f.big) + row('Отложить', manual() ? null : r.save, f.inc - sum(l, 'exp'), f.inc > 0 && !manual() && f.inc - sum(l, 'exp') < r.save)
+  return '<div class="card"><h3>План и факт, ' + (mine() ? 'только мои' : 'вся семья') + '</h3><div class="pf h"><span></span><span>План</span><span>Факт</span></div>'
+    + row('Доходы', r.inc || null, f.inc) + row('Обязательные', r.exp || null, f.rec, f.rec > r.exp) + row('На жизнь', Math.max(0, poolFor(S.month)), f.life, f.life > poolFor(S.month)) + row('Крупные покупки', null, f.big) + row('Отложить', manual() ? null : r.save + r.goals, f.inc - sum(l, 'exp'), f.inc > 0 && !manual() && f.inc - sum(l, 'exp') < r.save + r.goals)
     + (from > 1 ? '<p class="note">Месяц неполный: траты на жизнь считаются с ' + from + '-го числа.</p>' : '') + '</div>';
 }
 function topCard(list, color){
@@ -460,23 +494,38 @@ function topCard(list, color){
   const a = Object.values(g).sort((x, y) => y.v - x.v).slice(0, 10);
   return h + (a.length ? a.map((x) => '<div class="catrow"><span class="n" style="width:116px">' + esc(x.n) + (x.c > 1 ? ' ×' + x.c : '') + '</span><span class="t"><i style="width:' + Math.round(x.v / a[0].v * 100) + '%;background:var(--' + color + ')"></i></span><span class="v">' + money(x.v) + '</span></div>').join('') : '<div class="note">Пишите в комментарии магазин, например Lidl, и здесь появится рейтинг.</div>') + '</div>';
 }
-/* сколько откладывать в месяц, чтобы успеть к сроку */
-function goalPace(target, saved, date){
-  const left = Math.round((target - saved) * 100) / 100;
-  if (!(target > 0)) return '';
+/* ---------- цели ----------
+   Взнос считается от суммы на начало месяца (base), чтобы отложенное сегодня не поднимало дневной лимит. */
+const goalBase = (g) => g.base && g.base.m === ym(new Date()) ? Number(g.base.v) || 0 : Number(g.saved) || 0;
+function goalMonth(g){
+  if (!/^\d{4}-\d\d-\d\d$/.test(g.date || '') || g.date <= today()) return 0;
+  const left = g.target - goalBase(g); if (!(left > 0)) return 0;
+  const first = ym(new Date()) + '-01'; const from = g.start && g.start > first ? g.start : first;
+  const n = Math.max(1, Math.round((Date.parse(g.date) - Date.parse(from)) / 864e5 / 30.44));
+  return Math.ceil(left / n);
+}
+const goalsMonth = () => (S.config.goals || []).reduce((a, g) => a + goalMonth(g), 0);
+function goalPace(g){
+  const left = Math.round((g.target - g.saved) * 100) / 100;
+  if (!(g.target > 0)) return '';
   if (left <= 0) return 'Накоплено полностью';
-  if (!/^\d{4}-\d\d-\d\d$/.test(date || '')) return 'Осталось ' + money(left);
-  const [y, m] = date.split('-').map(Number); const now = new Date();
-  if (date <= today()) return 'Срок прошёл, осталось ' + money(left);
-  const n = Math.max(1, (y - now.getFullYear()) * 12 + m - 1 - now.getMonth());
-  return 'По ' + money(Math.ceil(left / n)) + ' в месяц до ' + monthShort(date.slice(0, 7)) + ' ' + y;
+  if (!g.date) return 'Осталось ' + money(left);
+  if (g.date <= today()) return 'Срок прошёл, осталось ' + money(left);
+  return 'По ' + money(goalMonth(g)) + ' в месяц до ' + monthShort(g.date.slice(0, 7)) + ' ' + g.date.slice(0, 4);
+}
+/* цель из формы */
+function goalFrom(sh){
+  const old = W[sh.w].config.goals.find((x) => x.id === sh.id); const m = ym(new Date());
+  const typed = parseAmt(sh.gs), saved = Math.round((typed + parseAmt(sh.ga)) * 100) / 100;
+  const base = old ? goalBase(old) + typed - (Number(old.saved) || 0) : typed;
+  return {id:sh.id || uid('g'), title:(sh.gt || '').trim().slice(0, 30), target:parseAmt(sh.gg), saved:saved, date:sh.gd || '', start:old ? old.start || '' : today(), base:{m:m, v:Math.round(base * 100) / 100}};
 }
 function goalsHtml(){
   const g = S.config.goals || [];
-  return '<div class="sechead"><h2>Накопления</h2><button class="link" data-a="goal" data-id="">Добавить цель</button></div>'
-    + (g.length ? '<div class="envs">' + g.map((x) => { const p = x.target > 0 ? Math.min(100, Math.round(x.saved / x.target * 100)) : 0;
-      return '<button class="env" data-a="goal" data-id="' + esc(x.id) + '"><span class="h">' + esc(x.title) + (x.who && x.who !== 'f' ? '<span class="dot" style="background:var(--' + (x.who === 'i' ? 'i' : 's') + ')" title="' + (WHO[x.who] || '') + '"></span>' : '') + '</span><b>' + money(x.saved) + '</b><div class="bar" style="height:6px"><i style="width:' + p + '%;background:var(--ok)"></i></div><small>' + p + '% от ' + money(x.target) + '</small><small>' + goalPace(x.target, x.saved, x.date) + '</small></button>'; }).join('') + '</div>'
-      : '<div class="list"><div class="empty">Подушка, отпуск, крупная покупка: добавьте цель и отмечайте, сколько отложили.</div></div>')
+  return '<div class="sechead"><h2>' + (mine() ? 'Мои цели' : 'Общие цели') + '</h2><button class="link" data-a="goal" data-id="">Добавить цель</button></div>'
+    + (g.length ? '<div class="envs">' + g.map((x) => { const p = x.target > 0 ? Math.min(100, Math.round(x.saved / x.target * 100)) : 0; const put = x.saved - goalBase(x);
+      return '<button class="env" data-a="goal" data-id="' + esc(x.id) + '"><span class="h">' + esc(x.title) + '</span><b>' + money(x.saved) + '</b><div class="bar" style="height:6px"><i style="width:' + p + '%;background:var(--ok)"></i></div><small>' + p + '% от ' + money(x.target) + '</small><small>' + goalPace(x) + (put > 0 ? '. В этом месяце отложено ' + money(put) : '') + '</small></button>'; }).join('') + '</div>'
+      : '<div class="list"><div class="empty">' + (mine() ? 'Эти цели видите только вы. Поставьте срок, и взнос сам вычтется из вашего дневного лимита.' : 'Подушка, отпуск, крупная покупка: эти цели видите вы оба.') + '</div></div>')
     + '<div class="sechead"><h2>Лимиты по категориям</h2></div>';
 }
 
@@ -493,12 +542,14 @@ function header(title){
     + '<button class="mbtn" data-a="mnext" aria-label="Следующий месяц">' + svg(I.right, 18) + '</button></div>'
     + '<h1 class="display">' + title + '</h1></div>'
     + '<div class="hbtns"><button class="icon bell" data-a="inbox" aria-label="Входящие' + (S.inbox.length ? ', новых: ' + S.inbox.length : '') + '">' + svg(I.bell, 22) + (S.inbox.length ? '<span class="badge">' + S.inbox.length + '</span>' : '') + '</button>'
-    + '<button class="icon" data-a="settings" aria-label="Настройки">' + svg(I.gear, 22) + '</button></div></div>';
+    + '<button class="icon" data-a="settings" aria-label="Настройки">' + svg(I.gear, 22) + '</button></div></div>'
+    + '<div class="seg wal" role="group" aria-label="Кошелёк">' + [['f', 'Общий'], ['m', 'Мой']].map(([k, n]) => '<button class="' + (cur === k ? 'on' : '') + '" aria-pressed="' + (cur === k) + '" data-a="wallet" data-v="' + k + '">' + (k === 'm' ? svg(I.lock, 16) : '') + n + '</button>').join('') + '</div>';
 }
 function banners(){
   let h = '';
   if (!S.online) h += '<div class="banner">Нет интернета. Записи сохранятся на телефоне и отправятся, когда связь появится.</div>';
   if (S.user && !S.me) h += '<div class="banner">Ваш UID не указан в config.js, поэтому база недоступна. Инструкция в SETUP.md, шаг 5.</div>';
+  if (mine() && W.m.denied) h += '<div class="banner">Личный кошелёк не открылся: база не дала доступ.</div>';
   return h;
 }
 function voiceBar(){
@@ -508,7 +559,7 @@ function voiceBar(){
 function rowHtml(t, showDate){
   const c = cat(t.cat);
   const title = t.note ? esc(t.note) : c.n;
-  const meta = [c.n !== title ? c.n : '', WHO[t.who] || '', t.big ? 'крупная' : '', showDate ? dayLabel(t.date) : ''].filter(Boolean).join(', ');
+  const meta = [c.n !== title ? c.n : '', mine() ? '' : WHO[t.who] || '', t.big ? 'крупная' : '', showDate ? dayLabel(t.date) : ''].filter(Boolean).join(', ');
   return '<button class="row" data-a="edit" data-id="' + esc(t.id) + '">'
     + '<span class="av" style="background:var(--' + (t.who || 'f') + ')">' + (INI[t.who] || 'О') + '</span>'
     + '<span class="mid"><div class="ttl">' + title + (t.rec ? ' <span style="color:var(--muted);font-weight:600">↻</span>' : '') + '</div><div class="meta">' + esc(meta) + '</div></span>'
@@ -523,12 +574,12 @@ function catBars(list, colorVar){
 
 function viewHome(){
   const all = inMonth(S.month);
-  const v = S.view; const list = forView(all, v);
+  const v = viewNow(); const list = forView(all, v);
   const inc = sum(list, 'inc'), exp = sum(list, 'exp');
   const heroStyle = v === 'f' ? 'background:var(--hero);color:var(--heroInk)' : 'background:var(--' + v + ');color:var(--onAccent)';
   const lim = limitsTotal(); const dl = daysLeft(S.month);
-  let h = header('Семейный бюджет') + banners() + voiceBar() + dayCard();
-  h += '<div class="seg" role="tablist">' + [['f','Семья'],['s','Сергей'],['i','Ирина']].map(([k, n]) => '<button role="tab" aria-selected="' + (v === k) + '" class="' + (v === k ? 'on' : '') + '" data-a="view" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
+  let h = header(mine() ? 'Мой бюджет' : 'Семейный бюджет') + banners() + voiceBar() + dayCard();
+  if (!mine()) h += '<div class="seg" role="tablist">' + [['f','Семья'],['s','Сергей'],['i','Ирина']].map(([k, n]) => '<button role="tab" aria-selected="' + (v === k) + '" class="' + (v === k ? 'on' : '') + '" data-a="view" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
   h += '<section class="hero" style="' + heroStyle + '"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="lbl">Остаток за месяц' + (v === 'f' ? '' : ', ' + WHO[v]) + '</span>'
     + (dl ? '<span class="pill">' + dl + ' дн. до конца</span>' : '') + '</div>'
     + '<div class="big display">' + (inc - exp < 0 ? '−' : '') + money(inc - exp) + '</div>'
@@ -538,7 +589,7 @@ function viewHome(){
     h += '<div><div class="bar"><i style="width:' + Math.min(100, p) + '%;background:' + (p > 100 ? 'var(--warn)' : '#E9B872') + '"></i></div><div class="lbl" style="margin-top:6px">Потрачено ' + p + '% от лимитов (' + money(lim) + ')</div></div>';
   }
   h += '</section>';
-  if (v === 'f'){
+  if (v === 'f' && !mine()){
     h += '<div class="grid3">' + ['s','i','f'].map((k) => {
       const l = all.filter((t) => t.who === k); const e = sum(l, 'exp'), n = sum(l, 'inc');
       return '<button class="pcard" data-a="' + (k === 'f' ? 'histwho' : 'view') + '" data-v="' + k + '"><span class="nm"><span class="dot" style="background:var(--' + k + ')"></span>' + WHO[k] + '</span>'
@@ -557,7 +608,7 @@ function sorter(a, b){ return (b.date || '').localeCompare(a.date || '') || (b.c
 function viewHist(){
   let h = header('История') + banners();
   h += '<input class="search" type="search" data-f="q" placeholder="Поиск по комментарию или категории" value="' + esc(S.hist.q) + '" aria-label="Поиск">';
-  h += '<div class="chips">' + [['all','Все'],['s','Сергей'],['i','Ирина'],['f','Общее']].map(([k, n]) => '<button class="chip' + (S.hist.who === k ? ' on' : '') + '" data-a="hw" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
+  if (!mine()) h += '<div class="chips">' + [['all','Все'],['s','Сергей'],['i','Ирина'],['f','Общее']].map(([k, n]) => '<button class="chip' + (S.hist.who === k ? ' on' : '') + '" data-a="hw" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
   h += '<div class="chips">' + [['all','Всё'],['exp','Расходы'],['inc','Доходы']].map(([k, n]) => '<button class="chip' + (S.hist.type === k ? ' on' : '') + '" data-a="ht" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
   h += '<div id="histList">' + histList() + '</div>';
   return h;
@@ -565,7 +616,7 @@ function viewHist(){
 function histList(){
   const q = S.hist.q.trim().toLowerCase();
   let l = inMonth(S.month);
-  if (S.hist.who !== 'all') l = l.filter((t) => t.who === S.hist.who);
+  if (!mine() && S.hist.who !== 'all') l = l.filter((t) => t.who === S.hist.who);
   if (S.hist.type !== 'all') l = l.filter((t) => t.type === S.hist.type);
   if (q) l = l.filter((t) => ((t.note || '') + ' ' + cat(t.cat).n).toLowerCase().includes(q));
   l.sort(sorter);
@@ -612,8 +663,8 @@ function viewBudget(){
 
 function viewStats(){
   let h = header('Аналитика') + banners();
-  const v = S.view;
-  h += '<div class="seg">' + [['f','Семья'],['s','Сергей'],['i','Ирина']].map(([k, n]) => '<button class="' + (v === k ? 'on' : '') + '" data-a="view" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
+  const v = viewNow();
+  if (!mine()) h += '<div class="seg">' + [['f','Семья'],['s','Сергей'],['i','Ирина']].map(([k, n]) => '<button class="' + (v === k ? 'on' : '') + '" data-a="view" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
   const months = []; for (let k = 5; k >= 0; k--) months.push(shiftMonth(S.month, -k));
   const data = months.map((m) => { const l = forView(inMonth(m), v); return {m: m, inc: sum(l, 'inc'), exp: sum(l, 'exp')}; });
   const max = Math.max(1, ...data.map((d) => Math.max(d.inc, d.exp)));
@@ -627,12 +678,14 @@ function viewStats(){
   const all = inMonth(S.month);
   const e = {s: sum(all.filter((t) => t.who === 's'), 'exp'), i: sum(all.filter((t) => t.who === 'i'), 'exp'), f: sum(all.filter((t) => t.who === 'f'), 'exp')};
   const tot = e.s + e.i + e.f;
+  if (!mine()){
   h += '<div class="card"><h3>Кто сколько тратит</h3>';
   if (tot > 0){
     h += '<div class="split">' + ['s','i','f'].map((k) => e[k] ? '<i style="display:block;width:' + (e[k] / tot * 100) + '%;background:var(--' + k + ')"></i>' : '').join('') + '</div>'
       + '<div class="legend" style="margin:0">' + ['s','i','f'].map((k) => '<span><span class="dot" style="background:var(--' + k + ')"></span>' + WHO[k] + ' ' + money(e[k]) + ' (' + Math.round(e[k] / tot * 100) + '%)</span>').join('') + '</div>';
   } else h += '<div class="note">Расходов в этом месяце пока нет.</div>';
   h += '</div>';
+  }
   const curC = byCat(forView(all, v)); const prevC = byCat(forView(inMonth(shiftMonth(S.month, -1)), v));
   const arr = Object.entries(curC).sort((a, b) => b[1] - a[1]);
   h += '<div class="card"><h3>Категории к прошлому месяцу</h3>';
@@ -671,10 +724,10 @@ function renderMain(){
 function openTx(t, preset){
   if (!S.me){ toast('Нет доступа к базе: проверьте config.js.'); return; }
   if (t){
-    S.sheet = {kind:'tx', mode:'edit', id:t.id, rec:!!t.rec, type:t.type, amount:String(t.amount).replace('.', ','), who:t.who, cat:t.cat, date:t.date, note:t.note || '', big:!!t.big, confirm:false};
+    S.sheet = {kind:'tx', mode:'edit', id:t.id, rec:!!t.rec, type:t.type, amount:String(t.amount).replace('.', ','), w:cur, who:mine() ? 'm' : t.who, cat:t.cat, date:t.date, note:t.note || '', big:!!t.big, confirm:false};
   } else {
     const d = S.month === ym(new Date()) ? today() : S.month + '-01';
-    S.sheet = Object.assign({kind:'tx', mode:'new', type:'exp', amount:'', who:S.me || 'f', cat:'food', date:d, note:''}, preset || {});
+    S.sheet = Object.assign({kind:'tx', mode:'new', type:'exp', amount:'', who:meNow() || 'f', cat:'food', date:d, note:''}, preset || {});
   }
   renderSheet();
 }
@@ -690,7 +743,8 @@ function sheetTx(sh){
     h += '<div class="chips" style="flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px">' + quick.map((q) => '<button class="chip" style="flex-shrink:0" data-a="quick" data-id="' + esc(q.id) + '">' + esc(q.title) + (q.amount ? '<small>' + money(q.amount) + '</small>' : '') + '</button>').join('') + '</div>';
   }
   h += '<div class="amount display' + (sh.type === 'inc' ? ' inc' : '') + '" aria-live="polite">' + (sh.type === 'inc' ? '+' : '−') + '€' + esc(sh.amount || '0') + '</div>';
-  h += '<div class="who3">' + ['s','i','f'].map((k) => '<button data-a="swho" data-v="' + k + '" style="' + (sh.who === k ? 'background:var(--' + k + ');border-color:var(--' + k + ');color:var(--onAccent)' : '') + '">' + WHO[k] + '</button>').join('') + '</div>';
+  h += '<div class="who3">' + (sh.rec ? (sh.w === 'm' ? ['m'] : ['s','i','f']) : ['s','i','f','m']).map((k) => { const c = k === 'm' ? S.me : k; return '<button data-a="swho" data-v="' + k + '" aria-pressed="' + (sh.who === k) + '" style="' + (k === 'm' ? 'flex:1.25;' : '') + (sh.who === k ? 'background:var(--' + c + ');border-color:var(--' + c + ');color:var(--onAccent)' : '') + '">' + WHO[k] + '</button>'; }).join('') + '</div>'
+    + '<p class="note" style="margin:-4px 2px 12px">' + (sh.who === 'm' ? 'Запись в кошельке «Мой», её видите только вы.' : 'Запись в общем кошельке, её видите вы оба.') + '</p>';
   h += '<div class="catgrid">' + cats.map((c) => '<button class="' + (sh.cat === c.id ? 'on' : '') + '" data-a="scat" data-v="' + c.id + '" aria-pressed="' + (sh.cat === c.id) + '">' + svg(c.d, 20, 1.9) + '<span>' + c.n + '</span></button>').join('') + '</div>';
   h += '<div class="two"><label class="fld">Дата<input type="date" data-f="date" value="' + esc(sh.date) + '"></label><label class="fld">Комментарий<input type="text" data-f="note" maxlength="60" placeholder="Например, Lidl" value="' + esc(sh.note) + '"></label></div>';
   if (sh.type === 'exp' && !sh.rec) h += '<button class="check' + (sh.big ? ' on' : '') + '" role="checkbox" aria-checked="' + !!sh.big + '" data-a="big"><i>' + (sh.big ? svg('M5 12l5 5 9-10', 14, 3) : '') + '</i>Крупная покупка, не считать в дневной лимит</button>';
@@ -702,16 +756,16 @@ function sheetLimit(sh){
   const c = cat(sh.cat);
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Лимит: ' + c.n + '</span><span class="icon ghost"></span></div>'
     + '<label class="fld">Сумма в месяц, €<input type="number" inputmode="decimal" min="0" step="10" data-f="value" value="' + esc(sh.value) + '" placeholder="Например, 400"></label>'
-    + '<p class="note">Лимит общий на семью и повторяется каждый месяц. Чтобы убрать лимит, оставьте поле пустым.</p>'
+    + '<p class="note">Лимит ' + (mine() ? 'только ваш' : 'общий на семью') + ' и повторяется каждый месяц. Чтобы убрать лимит, оставьте поле пустым.</p>'
     + '<button class="primary" style="margin-top:14px" data-a="savelimit">Сохранить лимит</button>';
 }
 function openPlan(){
   if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; }
   const rec = S.config.recurring || []; const used = {}; const rows = [];
   const push = (r) => { used[r.id] = 1; rows.push(r); };
-  ['s','i'].forEach((w) => { const r = rec.find((x) => x.type === 'inc' && x.cat === 'salary' && x.who === w); push(r ? Object.assign({}, r) : {id:'p_inc_' + w, title:'Зарплата', type:'inc', cat:'salary', who:w, amount:'', day:''}); });
+  (mine() ? [S.me] : ['s','i']).forEach((w) => { const r = rec.find((x) => x.type === 'inc' && x.cat === 'salary' && x.who === w); push(r ? Object.assign({}, r) : {id:'p_inc_' + w, title:mine() ? 'Зарплата' : 'Взнос или зарплата', type:'inc', cat:'salary', who:w, amount:'', day:''}); });
   rec.forEach((r) => { if (r.type === 'inc' && !used[r.id]) push(Object.assign({}, r)); });
-  PLAN_EXP.forEach(([id, t, c]) => { const r = rec.find((x) => x.id === id); push(r ? Object.assign({}, r) : {id:id, title:t, type:'exp', cat:c, who:'f', amount:'', day:1}); });
+  (mine() ? PLAN_MY : PLAN_EXP).forEach(([id, t, c]) => { const r = rec.find((x) => x.id === id); push(r ? Object.assign({}, r) : {id:id, title:t, type:'exp', cat:c, who:mine() ? S.me : 'f', amount:'', day:1}); });
   rec.forEach((r) => { if (!used[r.id]) push(Object.assign({}, r)); });
   const sh = {kind:'plan', rows:rows, save:(S.config.plan || {}).save || ''};
   rows.forEach((r, k) => { sh['pa' + k] = r.amount; sh['pd' + k] = r.day; });
@@ -720,32 +774,32 @@ function openPlan(){
 const planRows = (sh) => sh.rows.map((r, k) => Object.assign({}, r, {amount:parseAmt(sh['pa' + k]), day:Math.round(Number(sh['pd' + k])) || 0}));
 function planOut(sh){
   const r = planSum(planRows(sh), parseAmt(sh.save));
-  if (!r.inc) return 'Впишите хотя бы одну зарплату.';
-  if (r.pool <= 0) return '<b style="color:var(--warn)">Не сходится: не хватает ' + money(-r.pool) + '.</b> Уменьшите накопления или проверьте платежи.';
-  return 'На жизнь остаётся <b>' + money(r.pool) + '</b> в месяц, это примерно <b>' + money(Math.floor(r.pool / 30)) + ' в день</b> на семью.';
+  if (!r.inc) return 'Впишите хотя бы один доход.';
+  if (r.pool <= 0) return '<b style="color:var(--warn)">Не сходится: не хватает ' + money(-r.pool) + '.</b> ' + (r.goals ? 'На цели уходит ' + money(r.goals) + ' в месяц: сдвиньте срок или проверьте платежи.' : 'Уменьшите накопления или проверьте платежи.');
+  return 'На жизнь остаётся <b>' + money(r.pool) + '</b> в месяц, это примерно <b>' + money(Math.floor(r.pool / 30)) + ' в день</b>' + (mine() ? '' : ' на семью') + '.' + (r.goals ? ' Цели уже вычтены: ' + money(r.goals) + ' в месяц.' : '');
 }
 function sheetPlan(sh){
-  const line = (r, k) => '<div class="prow"><span>' + esc(r.title) + (r.type === 'inc' ? ', ' + WHO[r.who] : '') + '</span>'
+  const line = (r, k) => '<div class="prow"><span>' + esc(r.title) + (r.type === 'inc' && !mine() ? ', ' + WHO[r.who] : '') + '</span>'
     + '<input id="pa' + k + '" type="number" inputmode="decimal" min="0" data-f="pa' + k + '" value="' + esc(sh['pa' + k]) + '" placeholder="€" aria-label="' + esc(r.title) + ', сумма">'
     + '<input id="pd' + k + '" type="number" inputmode="numeric" min="1" max="31" data-f="pd' + k + '" value="' + esc(sh['pd' + k]) + '" placeholder="1–31" aria-label="' + esc(r.title) + ', день месяца"></div>';
   const cols = '<div class="prow" style="padding:0"><small></small><small>Сумма, €</small><small>Число</small></div>';
   const pick = (t) => sh.rows.map((r, k) => (r.type === 'inc') === t ? line(r, k) : '').join('');
-  return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">План месяца</span><span class="icon ghost"></span></div>'
+  return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">' + (mine() ? 'Мой план месяца' : 'Общий план месяца') + '</span><span class="icon ghost"></span></div>'
     + '<div class="card"><h3>1. Доходы</h3>' + cols + pick(true) + '</div>'
     + '<div class="card"><h3>2. Обязательные платежи</h3><p class="note" style="margin:0 0 6px">Лишнее оставьте пустым. Для счетов за свет хватит средней суммы, потом поправите запись.</p>' + cols + pick(false) + '</div>'
-    + '<div class="card"><h3>3. Сколько откладывать</h3><label class="fld">В месяц, €<input id="psave" type="number" inputmode="decimal" min="0" data-f="save" value="' + esc(sh.save) + '" placeholder="0"></label></div>'
+    + '<div class="card"><h3>3. Сколько ещё откладывать</h3><p class="note" style="margin:0 0 6px">Цели со сроком вычитаются сами, их сюда не пишите.</p><label class="fld">В месяц, €<input id="psave" type="number" inputmode="decimal" min="0" data-f="save" value="' + esc(sh.save) + '" placeholder="0"></label></div>'
     + '<div class="banner" id="planOut" aria-live="polite">' + planOut(sh) + '</div>'
     + '<button class="primary" data-a="saveplan">Сохранить план</button>'
     + '<p class="note">Зарплаты и платежи будут записываться сами каждый месяц в указанное число. Если число в этом месяце уже прошло, запись появится сразу.</p>';
 }
 function sheetManual(sh){
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Лимит в день</span><span class="icon ghost"></span></div>'
-    + '<label class="fld">Сколько семья может тратить в день, €<input id="mday" type="number" inputmode="decimal" min="0" data-f="mday" value="' + esc(sh.mday) + '" placeholder="Например, 60"></label>'
-    + '<p class="note">Продукты, кафе, бензин и прочее на каждый день. Жильё, садик и крупные покупки сюда не входят. Не потратили сегодня – остаток перейдёт на следующие дни.</p>'
+    + '<label class="fld">' + (mine() ? 'Сколько я могу тратить в день, €' : 'Сколько семья может тратить в день, €') + '<input id="mday" type="number" inputmode="decimal" min="0" data-f="mday" value="' + esc(sh.mday) + '" placeholder="Например, 60"></label>'
+    + '<p class="note">Продукты, кафе, бензин и прочее на каждый день. Жильё, садик и крупные покупки сюда не входят. Цели со сроком вычтутся сами. Не потратили сегодня – остаток перейдёт на следующие дни.</p>'
     + '<button class="primary" style="margin-top:14px" data-a="savemanual">Сохранить</button>'
     + '<button class="secondary" data-a="plan">Лучше посчитать по плану</button>';
 }
-const goalOut = (sh) => goalPace(parseAmt(sh.gg), parseAmt(sh.gs) + parseAmt(sh.ga), sh.gd) || 'Введите сумму и дату, и я посчитаю, сколько откладывать в месяц.';
+const goalOut = (sh) => goalPace(goalFrom(sh)) || 'Введите сумму и дату, и я посчитаю, сколько откладывать в месяц.';
 function sheetGoal(sh){
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">' + (sh.id ? 'Цель' : 'Новая цель') + '</span>' + (sh.id ? '<button class="icon danger" data-a="delgoal" aria-label="Удалить цель">' + svg(I.trash, 20) + '</button>' : '<span class="icon ghost"></span>') + '</div>'
     + (sh.confirm ? '<div class="banner" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>Удалить эту цель?</span><button class="chip on" data-a="delgoalyes">Удалить</button></div>' : '')
@@ -754,9 +808,9 @@ function sheetGoal(sh){
     + '<label class="fld">Уже отложено, €<input id="gs" type="number" inputmode="decimal" min="0" data-f="gs" value="' + esc(sh.gs) + '"></label>'
     + (sh.id ? '<label class="fld full">Добавить сейчас, €<input id="ga" type="number" inputmode="decimal" min="0" data-f="ga" value="' + esc(sh.ga) + '" placeholder="0"></label>' : '')
     + '<label class="fld">Накопить к<input id="gd" type="date" data-f="gd" value="' + esc(sh.gd) + '"></label>'
-    + '<label class="fld">Чья цель<select id="gw" data-f="gw">' + [['f', 'Общая'], ['s', WHO.s], ['i', WHO.i]].map(([k, n]) => '<option value="' + k + '"' + ((sh.gw || 'f') === k ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label></div>'
+    + '<label class="fld">Кто видит<select id="gw" data-f="gw">' + [['m', 'Только я'], ['f', 'Мы оба']].map(([k, n]) => '<option value="' + k + '"' + (sh.gw === k ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label></div>'
     + '<div class="banner" id="goalOut" aria-live="polite" style="margin-top:12px">' + goalOut(sh) + '</div>'
-    + '<p class="note">Это пометка, сколько уже накоплено. В расходы она не попадает.</p><button class="primary" style="margin-top:12px" data-a="savegoal">Сохранить</button>';
+    + '<p class="note">Это пометка, сколько уже накоплено, в расходы она не попадает. Взнос в месяц вычитается из дневного лимита того же кошелька.</p><button class="primary" style="margin-top:12px" data-a="savegoal">Сохранить</button>';
 }
 const SRC = {applepay:'Apple Pay', siri:'Siri', voice:'Голос'};
 function inboxParsed(it){ return parsePhrase(it.text, it.who || S.me); }
@@ -799,36 +853,36 @@ function catOptions(type, sel){ return CATS[type].map((c) => '<option value="' +
 function whoOptions(sel, allowMe){ return (allowMe ? '<option value=""' + (!sel ? ' selected' : '') + '>Кто добавляет</option>' : '') + ['s','i','f'].map((k) => '<option value="' + k + '"' + (sel === k ? ' selected' : '') + '>' + WHO[k] + '</option>').join(''); }
 function sheetSettings(sh){
   const theme = lsGet('fb_theme') || 'auto';
-  let h = '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Настройки</span><span class="icon ghost"></span></div>';
+  let h = '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Настройки: ' + (mine() ? 'мой кошелёк' : 'общий') + '</span><span class="icon ghost"></span></div>';
   h += '<div class="card"><h3>Этот телефон</h3><div class="srow" style="border:0;padding-top:0"><span class="mid"><div>' + (WHO[S.me] || 'Не определён') + '</div><div class="meta">' + esc(S.user ? S.user.email : '') + '</div></span><button class="chip" data-a="logout">Выйти</button></div>'
     + '<div class="seg" style="margin:0">' + [['auto','Тема авто'],['light','Светлая'],['dark','Тёмная']].map(([k, n]) => '<button class="' + (theme === k ? 'on' : '') + '" data-a="theme" data-v="' + k + '">' + n + '</button>').join('') + '</div></div>';
   h += '<div class="card"><h3>План месяца</h3><p class="note" style="margin:0">Зарплаты, обязательные платежи и накопления. Из них считается дневной лимит.</p><button class="secondary" data-a="plan">' + (S.config.plan ? 'Изменить план' : 'Составить план') + '</button></div>';
   // быстрые шаблоны
   h += '<div class="card"><h3>Быстрые шаблоны</h3><p class="note" style="margin:0 0 6px">Появляются кнопками при добавлении записи.</p>';
-  (S.config.quick || []).forEach((q) => { h += '<div class="srow"><span class="mid"><div>' + esc(q.title) + '</div><div class="meta">' + (q.type === 'inc' ? 'Доход' : 'Расход') + ', ' + cat(q.cat).n + (q.amount ? ', ' + money(q.amount) : ', сумму вводить') + (q.who ? ', ' + WHO[q.who] : '') + '</div></span><button class="xbtn" data-a="delq" data-id="' + esc(q.id) + '" aria-label="Удалить шаблон">' + svg(I.close, 16) + '</button></div>'; });
+  (S.config.quick || []).forEach((q) => { h += '<div class="srow"><span class="mid"><div>' + esc(q.title) + '</div><div class="meta">' + (q.type === 'inc' ? 'Доход' : 'Расход') + ', ' + cat(q.cat).n + (q.amount ? ', ' + money(q.amount) : ', сумму вводить') + (q.who && !mine() ? ', ' + WHO[q.who] : '') + '</div></span><button class="xbtn" data-a="delq" data-id="' + esc(q.id) + '" aria-label="Удалить шаблон">' + svg(I.close, 16) + '</button></div>'; });
   h += '<div class="form"><label class="fld full">Название<input type="text" maxlength="30" data-f="qt" value="' + esc(sh.qt) + '" placeholder="Например, Кофе"></label>'
     + '<label class="fld">Сумма, € (можно пусто)<input type="number" inputmode="decimal" min="0" step="0.5" data-f="qa" value="' + esc(sh.qa) + '"></label>'
     + '<label class="fld">Категория<select data-f="qc">' + catOptions('exp', sh.qc) + '</select></label>'
-    + '<label class="fld full">Кто<select data-f="qw">' + whoOptions(sh.qw, true) + '</select></label></div>'
+    + (mine() ? '' : '<label class="fld full">Кто<select data-f="qw">' + whoOptions(sh.qw, true) + '</select></label>') + '</div>'
     + '<button class="secondary" data-a="addq">Добавить шаблон</button></div>';
   // регулярные
   h += '<div class="card"><h3>Регулярные платежи</h3><p class="note" style="margin:0 0 6px">Записываются сами раз в месяц в указанный день: садик, аренда, подписки, зарплата.</p>';
-  (S.config.recurring || []).forEach((r) => { h += '<div class="srow"><span class="mid"><div>' + esc(r.title) + ' ' + (r.type === 'inc' ? '<span class="inc">+' : '<span>−') + money(r.amount) + '</span></div><div class="meta">' + cat(r.cat).n + ', ' + WHO[r.who] + ', каждое ' + r.day + '-е число</div></span><button class="xbtn" data-a="delr" data-id="' + esc(r.id) + '" aria-label="Удалить платёж">' + svg(I.close, 16) + '</button></div>'; });
+  (S.config.recurring || []).forEach((r) => { h += '<div class="srow"><span class="mid"><div>' + esc(r.title) + ' ' + (r.type === 'inc' ? '<span class="inc">+' : '<span>−') + money(r.amount) + '</span></div><div class="meta">' + cat(r.cat).n + (mine() ? '' : ', ' + WHO[r.who]) + ', каждое ' + r.day + '-е число</div></span><button class="xbtn" data-a="delr" data-id="' + esc(r.id) + '" aria-label="Удалить платёж">' + svg(I.close, 16) + '</button></div>'; });
   h += '<div class="seg" style="margin:10px 0 0"><button class="' + (sh.rtype !== 'inc' ? 'on' : '') + '" data-a="rtype" data-v="exp">Расход</button><button class="' + (sh.rtype === 'inc' ? 'on' : '') + '" data-a="rtype" data-v="inc">Доход</button></div>'
     + '<div class="form"><label class="fld full">Название<input type="text" maxlength="30" data-f="rt" value="' + esc(sh.rt) + '" placeholder="Например, Садик"></label>'
     + '<label class="fld">Сумма, €<input type="number" inputmode="decimal" min="0" step="1" data-f="ra" value="' + esc(sh.ra) + '"></label>'
     + '<label class="fld">День месяца<input type="number" inputmode="numeric" min="1" max="31" data-f="rd" value="' + esc(sh.rd) + '" placeholder="1–31"></label>'
     + '<label class="fld">Категория<select data-f="rc">' + catOptions(sh.rtype === 'inc' ? 'inc' : 'exp', sh.rc) + '</select></label>'
-    + '<label class="fld">Кто<select data-f="rw">' + whoOptions(sh.rw || 'f', false) + '</select></label></div>'
+    + (mine() ? '' : '<label class="fld">Кто<select data-f="rw">' + whoOptions(sh.rw || 'f', false) + '</select></label>') + '</div>'
     + '<button class="secondary" data-a="addr">Добавить платёж</button></div>';
   // данные
   const demo = S.tx.filter((t) => t.demo).length;
-  h += '<div class="card"><h3>Данные</h3><p class="note" style="margin:0 0 4px">' + 'Общая синхронизация включена: записи сразу видны вам обоим.' + ' Записей: ' + live().length + '.</p>'
-    + '<button class="secondary" data-a="demo">Загрузить пример данных</button>'
+  h += '<div class="card"><h3>Данные</h3><p class="note" style="margin:0 0 4px">' + (mine() ? 'Личные записи: открыть их может только ваш вход.' : 'Общая синхронизация включена: записи сразу видны вам обоим.') + ' Записей: ' + live().length + '.</p>'
+    + (mine() ? '' : '<button class="secondary" data-a="demo">Загрузить пример данных</button>')
     + (demo ? '<button class="secondary" data-a="undemo">Удалить пример данных (' + demo + ')</button>' : '')
-    + (sh.wipe ? '<button class="secondary danger" data-a="wipeyes">Точно удалить все записи и настройки?</button>' : '<button class="secondary danger" data-a="wipe">Удалить все данные</button>')
+    + (sh.wipe ? '<button class="secondary danger" data-a="wipeyes">Точно удалить всё ' + (mine() ? 'в «Моём»' : 'в «Общем»') + '?</button>' : '<button class="secondary danger" data-a="wipe">Удалить все данные</button>')
     + '</div>';
-  h += '<div class="card"><h3>Связь с «Мой день»</h3><p class="note" style="margin:0 0 8px">Вставьте адрес скрипта Google, и дневной лимит появится на странице «Мой день».</p><label class="fld">Адрес скрипта<input type="url" data-f="huburl" value="' + esc(sh.huburl == null ? S.config.hub || '' : sh.huburl) + '" placeholder="https://script.google.com/…/exec"></label><button class="secondary" data-a="savehub">Сохранить и отправить</button></div>';
+  if (S.me === 's') h += '<div class="card"><h3>Связь с «Мой день»</h3><p class="note" style="margin:0 0 8px">Вставьте адрес скрипта Google, и дневной лимит появится на странице «Мой день»: личный, а пока его нет – общий.</p><label class="fld">Адрес скрипта<input type="url" data-f="huburl" value="' + esc(sh.huburl == null ? hubUrl() : sh.huburl) + '" placeholder="https://script.google.com/…/exec"></label><button class="secondary" data-a="savehub">Сохранить и отправить</button></div>';
   h += '<div class="card"><h3>Siri и Apple Pay</h3><p class="note" style="margin:0">Команды для iPhone настраиваются один раз, инструкция в SETUP.md, шаги 7–8. Ваш код для команды: <b>' + esc(S.me || '?') + '</b>.</p></div>';
   return h;
 }
@@ -880,19 +934,20 @@ async function removeDemo(){
   toast('Пример удалён'); if (S.sheet) renderSheet();
 }
 async function wipeAll(){
-  const ids = S.tx.map((t) => t.id);
-  try { await batchWrite(ids.map((id) => ({col:'tx', id:id, del:true}))); } catch (e) { onErr(e); return; }
-  S.config = DEFAULT_CONFIG(); saveConfig(); recDone = '';
+  const w = cur, c = col('tx'), hub = S.config.hub || ''; const ids = S.tx.map((t) => t.id);
+  try { await batchWrite(ids.map((id) => ({col:c, id:id, del:true}))); } catch (e) { onErr(e); return; }
+  inW(w, () => { S.config = Object.assign(DEFAULT_CONFIG(), {hub:hub}); W[w].rec = ''; saveConfig(); });
   toast('Все данные удалены'); if (S.sheet){ S.sheet.wipe = false; renderSheet(); }
 }
 
 function itDate(it){ if (it && it.at){ const d = new Date(it.at); if (!isNaN(d)) return ymd(d); } return today(); }
 function addFromParsed(p, it){
-  putTx(uid('t'), {amount:p.amount, type:p.type, who:p.who, cat:p.cat, date:itDate(it), note:p.note, createdAt:Date.now(), by:S.me, src:(it && it.source) || 'voice'});
+  const w = W.m.denied ? 'f' : wOf(p.who);
+  inW(w, () => putTx(uid('t'), {amount:p.amount, type:p.type, who:p.who === 'm' ? S.me : p.who, cat:p.cat, date:itDate(it), note:p.note, createdAt:Date.now(), by:S.me, src:(it && it.source) || 'voice'}));
 }
 function submitVoice(text){
   const tx = String(text || '').trim(); if (!tx) return;
-  const p = parsePhrase(tx, S.me);
+  const p = parsePhrase(tx, meNow());
   S.vt = ''; const inp = document.getElementById('vtext'); if (inp){ inp.value = ''; inp.blur(); }
   if (!p.amount) toast('Не расслышал сумму, введите её на клавиатуре');
   openTx(null, {type:p.type, amount:p.amount ? String(p.amount).replace('.', ',') : '', cat:p.cat, who:p.who, note:p.note});
@@ -903,7 +958,7 @@ function fromHash(){
   history.replaceState(null, '', location.pathname + location.search);
   try {
     const v = decodeURIComponent(m[1]); const k = v.indexOf(';'); if (k < 0) return;
-    const amount = parseAmt(v.slice(0, k)); const note = v.slice(k + 1).trim().slice(0, 60); const p = parsePhrase(note, S.me);
+    const amount = parseAmt(v.slice(0, k)); const note = v.slice(k + 1).trim().slice(0, 60); const p = parsePhrase(note, meNow());
     openTx(null, {type:'exp', amount:amount > 0 ? String(amount).replace('.', ',') : '', cat:CATS.exp.some((c) => c.id === p.cat) ? p.cat : 'other', who:p.who, note:note});
   } catch (e) {}
 }
@@ -929,6 +984,7 @@ function startMic(){
 /* ---------- действия ---------- */
 const A = {
   tab: (d) => { S.tab = d.v; window.scrollTo(0, 0); renderMain(); },
+  wallet: (d) => { cur = S.scope = d.v === 'm' ? 'm' : 'f'; lsSet('fb_scope', cur === 'm' ? 'm' : null); S.sheet = null; renderSheet(); renderMain(); },
   view: (d) => { S.view = d.v; renderMain(); },
   histwho: (d) => { S.tab = 'hist'; S.hist.who = d.v; window.scrollTo(0, 0); renderMain(); },
   hw: (d) => { S.hist.who = d.v; renderMain(); },
@@ -944,7 +1000,7 @@ const A = {
   scat: (d) => { S.sheet.cat = d.v; renderSheet(); },
   quick: (d) => {
     const q = (S.config.quick || []).find((x) => x.id === d.id); if (!q) return;
-    Object.assign(S.sheet, {type:q.type || 'exp', cat:q.cat, note:q.title, who:q.who || S.sheet.who, amount:q.amount ? String(q.amount).replace('.', ',') : S.sheet.amount});
+    Object.assign(S.sheet, {type:q.type || 'exp', cat:q.cat, note:q.title, who:mine() ? S.sheet.who : q.who || S.sheet.who, amount:q.amount ? String(q.amount).replace('.', ',') : S.sheet.amount});
     renderSheet();
   },
   key: (d) => {
@@ -963,15 +1019,18 @@ const A = {
     const sh = S.sheet; const amount = parseAmt(sh.amount); if (!(amount > 0)) return;
     const id = sh.mode === 'edit' ? sh.id : uid('t');
     const prev = sh.mode === 'edit' ? S.tx.find((t) => t.id === id) : null;
-    const data = {amount:amount, type:sh.type, who:sh.who, cat:sh.cat, date:sh.date || today(), note:(sh.note || '').trim().slice(0, 60), createdAt:prev && prev.createdAt ? prev.createdAt : Date.now(), by:S.me || ''};
+    const to = wOf(sh.who), from = sh.mode === 'edit' ? sh.w : to;
+    if (to === 'm' && W.m.denied){ wReady('m'); return; }
+    const data = {amount:amount, type:sh.type, who:to === 'm' ? S.me : sh.who, cat:sh.cat, date:sh.date || today(), note:(sh.note || '').trim().slice(0, 60), createdAt:prev && prev.createdAt ? prev.createdAt : Date.now(), by:S.me || ''};
     if (prev && prev.rec) data.rec = prev.rec;
     if (sh.big && sh.type === 'exp' && !data.rec) data.big = true;
     if (prev && prev.demo) data.demo = true;
     const keepOpen = sh.mode === 'new';
     if (sh.fromInbox){ delInbox(sh.fromInbox); S.inbox = S.inbox.filter((x) => x.id !== sh.fromInbox); }
     closeSheet();
-    const ok = await putTx(id, data);
-    if (ok){ toast(keepOpen ? 'Сохранено: ' + (data.type === 'inc' ? '+' : '−') + money(amount) : 'Изменения сохранены'); if (data.date.slice(0, 7) !== S.month){ S.month = data.date.slice(0, 7); renderMain(); } }
+    const ok = inW(to, () => putTx(id, data));
+    if (ok && from !== to) inW(from, () => delTx(id));
+    if (ok){ toast(keepOpen ? 'Сохранено' + (to === 'm' ? ' в «Мой»' : '') + ': ' + (data.type === 'inc' ? '+' : '−') + money(amount) : 'Изменения сохранены'); if (data.date.slice(0, 7) !== S.month){ S.month = data.date.slice(0, 7); renderMain(); } }
   },
   deltx: () => { S.sheet.confirm = true; renderSheet(); },
   delno: () => { S.sheet.confirm = false; renderSheet(); },
@@ -979,18 +1038,18 @@ const A = {
     const sh = S.sheet; closeSheet();
     const t = S.tx.find((x) => x.id === sh.id);
     let ok;
-    if (t && t.rec){ const copy = Object.assign({}, t, {void:true}); delete copy.id; ok = await putTx(sh.id, copy); }
-    else ok = await delTx(sh.id);
+    if (t && t.rec){ const copy = Object.assign({}, t, {void:true}); delete copy.id; ok = putTx(sh.id, copy); }
+    else ok = delTx(sh.id);
     if (ok) toast('Запись удалена');
   },
   top: (d) => { S.top = d.v; renderMain(); },
   big: () => { S.sheet.big = !S.sheet.big; renderSheet(); },
   plan: () => openPlan(),
   savehub: async () => {
-    const u = String(S.sheet.huburl == null ? S.config.hub || '' : S.sheet.huburl).trim();
+    const u = String(S.sheet.huburl == null ? hubUrl() : S.sheet.huburl).trim();
     if (u && !HUB_RX.test(u)){ toast('Нужен адрес, который кончается на /exec'); return; }
-    if (!S.cfgReady){ toast('Нет связи с базой, попробуйте через несколько секунд'); return; }
-    S.config.hub = u; saveConfig(); if (!u){ toast('Связь отключена'); return; }
+    if (!wReady('m')) return;
+    inW('m', () => { S.config.hub = u; saveConfig(); }); if (W.f.config.hub) inW('f', () => { S.config.hub = ''; saveConfig(); }); if (!u){ toast('Связь отключена'); return; }
     toast(await hubSend(true) ? 'Сохранено, лимит отправлен' : 'Сохранено, но отправить не вышло');
   },
   manual: () => { S.sheet = {kind:'manual', mday:manual() || ''}; renderSheet(); },
@@ -1004,7 +1063,7 @@ const A = {
   saveplan: async () => {
     if (!S.cfgReady || !S.txReady){ toast('Подождите секунду, база ещё загружается'); return; }
     const sh = S.sheet; const rows = planRows(sh).filter((r) => r.amount > 0);
-    if (!rows.some((r) => r.type === 'inc')){ toast('Впишите хотя бы одну зарплату'); return; }
+    if (!rows.some((r) => r.type === 'inc')){ toast('Впишите хотя бы один доход'); return; }
     const bad = rows.find((r) => !(r.day >= 1 && r.day <= 31));
     if (bad){ toast(bad.title + (bad.type === 'inc' ? ', ' + WHO[bad.who] : '') + ': укажите число от 1 до 31'); return; }
     const old = {}; (S.config.recurring || []).forEach((r) => { old[r.id] = r; });
@@ -1015,17 +1074,20 @@ const A = {
     /* сумма платежа изменилась: поправить запись этого месяца, если её не меняли руками */
     for (const r of rows){
       const o = old[r.id]; const t = o && S.tx.find((x) => x.id === 'rec_' + r.id + '_' + m.replace('-', ''));
-      if (t && !t.void && t.amount === o.amount && r.amount !== o.amount){ const c = Object.assign({}, t, {amount:r.amount}); delete c.id; await putTx(t.id, c); }
+      if (t && !t.void && t.amount === o.amount && r.amount !== o.amount){ const c = Object.assign({}, t, {amount:r.amount}); delete c.id; putTx(t.id, c); }
     }
     applyRecurring();
   },
-  goal: (d) => { if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; } const g = (S.config.goals || []).find((x) => x.id === d.id); S.sheet = {kind:'goal', id:g ? g.id : '', gt:g ? g.title : '', gg:g ? g.target : '', gs:g ? g.saved : '', gd:g ? g.date || '' : '', gw:g ? g.who || 'f' : 'f', ga:'', confirm:false}; renderSheet(); },
+  goal: (d) => { if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; } const g = (S.config.goals || []).find((x) => x.id === d.id); S.sheet = {kind:'goal', id:g ? g.id : '', gt:g ? g.title : '', gg:g ? g.target : '', gs:g ? g.saved : '', gd:g ? g.date || '' : '', w:cur, gw:cur, ga:'', confirm:false}; renderSheet(); },
   savegoal: () => {
-    const sh = S.sheet; const t = (sh.gt || '').trim(); const target = parseAmt(sh.gg);
-    if (!t || !(target > 0)){ toast('Введите название и нужную сумму'); return; }
-    const g = {id:sh.id || uid('g'), title:t.slice(0, 30), target:target, saved:Math.round((parseAmt(sh.gs) + parseAmt(sh.ga)) * 100) / 100, date:sh.gd || '', who:sh.gw || 'f'};
-    const l = (S.config.goals || []).slice(); const k = l.findIndex((x) => x.id === g.id); if (k >= 0) l[k] = g; else l.push(g);
-    S.config.goals = l; closeSheet(); saveConfig(); toast('Цель сохранена');
+    const sh = S.sheet; const g = goalFrom(sh);
+    if (!g.title || !(g.target > 0)){ toast('Введите название и нужную сумму'); return; }
+    if (!wReady(sh.gw) || !wReady(sh.w)) return;
+    closeSheet();
+    inW(sh.gw, () => { const l = (S.config.goals || []).slice(); const k = l.findIndex((x) => x.id === g.id); if (k >= 0) l[k] = g; else l.push(g); S.config.goals = l; saveConfig(); });
+    if (sh.gw !== sh.w) inW(sh.w, () => { if (!S.config.goals.some((x) => x.id === g.id)) return; S.config.goals = S.config.goals.filter((x) => x.id !== g.id); saveConfig(); });
+    if (sh.gw !== cur) A.wallet({v:sh.gw}); else renderMain();
+    toast(sh.gw === 'm' ? 'Цель сохранена, видите только вы' : 'Цель сохранена, видите вы оба');
   },
   delgoal: () => { S.sheet.confirm = true; renderSheet(); },
   delgoalyes: () => { const id = S.sheet.id; S.config.goals = (S.config.goals || []).filter((x) => x.id !== id); closeSheet(); saveConfig(); toast('Цель удалена'); },
@@ -1054,7 +1116,7 @@ const A = {
   addr: () => {
     const sh = S.sheet; const t = (sh.rt || '').trim(); const a = parseAmt(sh.ra); const day = Math.round(Number(sh.rd));
     if (!t || !(a > 0) || !(day >= 1 && day <= 31)){ toast('Заполните название, сумму и день месяца (1–31)'); return; }
-    S.config.recurring = (S.config.recurring || []).concat([{id:uid('r'), title:t.slice(0, 30), amount:a, day:day, cat:sh.rc, who:sh.rw || 'f', type:sh.rtype === 'inc' ? 'inc' : 'exp'}]);
+    S.config.recurring = (S.config.recurring || []).concat([{id:uid('r'), title:t.slice(0, 30), amount:a, day:day, cat:sh.rc, who:mine() ? S.me : sh.rw || 'f', type:sh.rtype === 'inc' ? 'inc' : 'exp'}]);
     sh.rt = ''; sh.ra = ''; sh.rd = ''; saveConfig(); renderSheet(); toast('Платёж добавлен'); applyRecurring();
   },
   delr: (d) => { S.config.recurring = (S.config.recurring || []).filter((r) => r.id !== d.id); saveConfig(); renderSheet(); },
@@ -1100,23 +1162,28 @@ app.innerHTML = '<div class="empty" style="margin-top:30vh">Загрузка…<
 
 onAuthStateChanged(auth, (user) => {
   unsubs.forEach((u) => u()); unsubs = [];
-  S.user = user || null; S.tx = []; S.inbox = []; S.txReady = S.cfgReady = false; recDone = '';
+  S.user = user || null; S.inbox = []; W.f = emptyW(); W.m = emptyW(); hubSig = '';
   if (!user){ S.me = ''; closeSheet(); renderLogin(); return; }
   S.me = (CFG.people || {})[user.uid] || '';
   app.innerHTML = '';
   renderMain();
   if (!S.me) return;
   fromHash();
-  unsubs.push(onSnapshot(query(collection(fdb, 'tx'), orderBy('date', 'desc'), limit(5000)), {includeMetadataChanges: true}, (snap) => {
-    S.tx = snap.docs.map((x) => Object.assign({}, x.data(), {id: x.id}));
-    if (!snap.metadata.fromCache) S.txReady = true;
-    renderMain(); applyRecurring(); hubSoon();
-  }, onErr));
-  unsubs.push(onSnapshot(doc(fdb, 'config', 'main'), {includeMetadataChanges: true}, (snap) => {
-    if (snap.exists()){ const c = snap.data() || {}; S.config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : [], hub: c.hub || ''}; }
-    if (!snap.metadata.fromCache) S.cfgReady = true;
-    renderMain(); applyRecurring(); hubSoon();
-  }, onErr));
+  ['f', 'm'].forEach((w) => {
+    const path = (c) => inW(w, () => col(c));
+    const after = () => { if (cur === w) renderMain(); inW(w, applyRecurring); hubMove(); hubSoon(); };
+    const fail = (e) => { if (w === 'f'){ onErr(e); return; } if (e && e.code === 'permission-denied') W.m.denied = true; after(); };
+    unsubs.push(onSnapshot(query(collection(fdb, path('tx')), orderBy('date', 'desc'), limit(5000)), {includeMetadataChanges: true}, (snap) => {
+      W[w].tx = snap.docs.map((x) => Object.assign({}, x.data(), {id: x.id}));
+      if (!snap.metadata.fromCache) W[w].txReady = true;
+      after();
+    }, fail));
+    unsubs.push(onSnapshot(doc(fdb, path('config'), 'main'), {includeMetadataChanges: true}, (snap) => {
+      if (snap.exists()){ const c = snap.data() || {}; W[w].config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : [], hub: c.hub || ''}; }
+      if (!snap.metadata.fromCache) W[w].cfgReady = true;
+      after();
+    }, fail));
+  });
   unsubs.push(onSnapshot(collection(fdb, 'inbox'), (snap) => {
     S.inbox = snap.docs.map((x) => Object.assign({}, x.data(), {id: x.id}));
     renderMain(); if (S.sheet && S.sheet.kind === 'inbox') renderSheet();
