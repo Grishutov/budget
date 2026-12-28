@@ -460,11 +460,22 @@ function topCard(list, color){
   const a = Object.values(g).sort((x, y) => y.v - x.v).slice(0, 10);
   return h + (a.length ? a.map((x) => '<div class="catrow"><span class="n" style="width:116px">' + esc(x.n) + (x.c > 1 ? ' ×' + x.c : '') + '</span><span class="t"><i style="width:' + Math.round(x.v / a[0].v * 100) + '%;background:var(--' + color + ')"></i></span><span class="v">' + money(x.v) + '</span></div>').join('') : '<div class="note">Пишите в комментарии магазин, например Lidl, и здесь появится рейтинг.</div>') + '</div>';
 }
+/* сколько откладывать в месяц, чтобы успеть к сроку */
+function goalPace(target, saved, date){
+  const left = Math.round((target - saved) * 100) / 100;
+  if (!(target > 0)) return '';
+  if (left <= 0) return 'Накоплено полностью';
+  if (!/^\d{4}-\d\d-\d\d$/.test(date || '')) return 'Осталось ' + money(left);
+  const [y, m] = date.split('-').map(Number); const now = new Date();
+  if (date <= today()) return 'Срок прошёл, осталось ' + money(left);
+  const n = Math.max(1, (y - now.getFullYear()) * 12 + m - 1 - now.getMonth());
+  return 'По ' + money(Math.ceil(left / n)) + ' в месяц до ' + monthShort(date.slice(0, 7)) + ' ' + y;
+}
 function goalsHtml(){
   const g = S.config.goals || [];
   return '<div class="sechead"><h2>Накопления</h2><button class="link" data-a="goal" data-id="">Добавить цель</button></div>'
     + (g.length ? '<div class="envs">' + g.map((x) => { const p = x.target > 0 ? Math.min(100, Math.round(x.saved / x.target * 100)) : 0;
-      return '<button class="env" data-a="goal" data-id="' + esc(x.id) + '"><span class="h">' + esc(x.title) + '</span><b>' + money(x.saved) + '</b><div class="bar" style="height:6px"><i style="width:' + p + '%;background:var(--ok)"></i></div><small>' + p + '% от ' + money(x.target) + '</small></button>'; }).join('') + '</div>'
+      return '<button class="env" data-a="goal" data-id="' + esc(x.id) + '"><span class="h">' + esc(x.title) + (x.who && x.who !== 'f' ? '<span class="dot" style="background:var(--' + (x.who === 'i' ? 'i' : 's') + ')" title="' + (WHO[x.who] || '') + '"></span>' : '') + '</span><b>' + money(x.saved) + '</b><div class="bar" style="height:6px"><i style="width:' + p + '%;background:var(--ok)"></i></div><small>' + p + '% от ' + money(x.target) + '</small><small>' + goalPace(x.target, x.saved, x.date) + '</small></button>'; }).join('') + '</div>'
       : '<div class="list"><div class="empty">Подушка, отпуск, крупная покупка: добавьте цель и отмечайте, сколько отложили.</div></div>')
     + '<div class="sechead"><h2>Лимиты по категориям</h2></div>';
 }
@@ -734,13 +745,17 @@ function sheetManual(sh){
     + '<button class="primary" style="margin-top:14px" data-a="savemanual">Сохранить</button>'
     + '<button class="secondary" data-a="plan">Лучше посчитать по плану</button>';
 }
+const goalOut = (sh) => goalPace(parseAmt(sh.gg), parseAmt(sh.gs) + parseAmt(sh.ga), sh.gd) || 'Введите сумму и дату, и я посчитаю, сколько откладывать в месяц.';
 function sheetGoal(sh){
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">' + (sh.id ? 'Цель' : 'Новая цель') + '</span>' + (sh.id ? '<button class="icon danger" data-a="delgoal" aria-label="Удалить цель">' + svg(I.trash, 20) + '</button>' : '<span class="icon ghost"></span>') + '</div>'
     + (sh.confirm ? '<div class="banner" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>Удалить эту цель?</span><button class="chip on" data-a="delgoalyes">Удалить</button></div>' : '')
     + '<div class="form"><label class="fld full">Название<input id="gt" type="text" maxlength="30" data-f="gt" value="' + esc(sh.gt) + '" placeholder="Например, Отпуск"></label>'
     + '<label class="fld">Нужно, €<input id="gg" type="number" inputmode="decimal" min="0" data-f="gg" value="' + esc(sh.gg) + '"></label>'
     + '<label class="fld">Уже отложено, €<input id="gs" type="number" inputmode="decimal" min="0" data-f="gs" value="' + esc(sh.gs) + '"></label>'
-    + (sh.id ? '<label class="fld full">Добавить сейчас, €<input id="ga" type="number" inputmode="decimal" min="0" data-f="ga" value="' + esc(sh.ga) + '" placeholder="0"></label>' : '') + '</div>'
+    + (sh.id ? '<label class="fld full">Добавить сейчас, €<input id="ga" type="number" inputmode="decimal" min="0" data-f="ga" value="' + esc(sh.ga) + '" placeholder="0"></label>' : '')
+    + '<label class="fld">Накопить к<input id="gd" type="date" data-f="gd" value="' + esc(sh.gd) + '"></label>'
+    + '<label class="fld">Чья цель<select id="gw" data-f="gw">' + [['f', 'Общая'], ['s', WHO.s], ['i', WHO.i]].map(([k, n]) => '<option value="' + k + '"' + ((sh.gw || 'f') === k ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label></div>'
+    + '<div class="banner" id="goalOut" aria-live="polite" style="margin-top:12px">' + goalOut(sh) + '</div>'
     + '<p class="note">Это пометка, сколько уже накоплено. В расходы она не попадает.</p><button class="primary" style="margin-top:12px" data-a="savegoal">Сохранить</button>';
 }
 const SRC = {applepay:'Apple Pay', siri:'Siri', voice:'Голос'};
@@ -1004,11 +1019,11 @@ const A = {
     }
     applyRecurring();
   },
-  goal: (d) => { if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; } const g = (S.config.goals || []).find((x) => x.id === d.id); S.sheet = {kind:'goal', id:g ? g.id : '', gt:g ? g.title : '', gg:g ? g.target : '', gs:g ? g.saved : '', ga:'', confirm:false}; renderSheet(); },
+  goal: (d) => { if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; } const g = (S.config.goals || []).find((x) => x.id === d.id); S.sheet = {kind:'goal', id:g ? g.id : '', gt:g ? g.title : '', gg:g ? g.target : '', gs:g ? g.saved : '', gd:g ? g.date || '' : '', gw:g ? g.who || 'f' : 'f', ga:'', confirm:false}; renderSheet(); },
   savegoal: () => {
     const sh = S.sheet; const t = (sh.gt || '').trim(); const target = parseAmt(sh.gg);
     if (!t || !(target > 0)){ toast('Введите название и нужную сумму'); return; }
-    const g = {id:sh.id || uid('g'), title:t.slice(0, 30), target:target, saved:Math.round((parseAmt(sh.gs) + parseAmt(sh.ga)) * 100) / 100};
+    const g = {id:sh.id || uid('g'), title:t.slice(0, 30), target:target, saved:Math.round((parseAmt(sh.gs) + parseAmt(sh.ga)) * 100) / 100, date:sh.gd || '', who:sh.gw || 'f'};
     const l = (S.config.goals || []).slice(); const k = l.findIndex((x) => x.id === g.id); if (k >= 0) l[k] = g; else l.push(g);
     S.config.goals = l; closeSheet(); saveConfig(); toast('Цель сохранена');
   },
@@ -1059,7 +1074,7 @@ const onField = (e) => {
   const f = e.target.dataset && e.target.dataset.f; if (!f) return;
   if (f === 'vt'){ S.vt = e.target.value; return; }
   if (f === 'q'){ S.hist.q = e.target.value; const box = document.getElementById('histList'); if (box) box.innerHTML = histList(); return; }
-  if (S.sheet){ S.sheet[f] = e.target.value; if (S.sheet.kind === 'plan'){ const o = document.getElementById('planOut'); if (o) o.innerHTML = planOut(S.sheet); } if (f === 'rc' || f === 'qc' || f === 'qw' || f === 'rw') return; }
+  if (S.sheet){ S.sheet[f] = e.target.value; if (S.sheet.kind === 'plan'){ const o = document.getElementById('planOut'); if (o) o.innerHTML = planOut(S.sheet); } if (S.sheet.kind === 'goal'){ const o = document.getElementById('goalOut'); if (o) o.textContent = goalOut(S.sheet); } if (f === 'rc' || f === 'qc' || f === 'qw' || f === 'rw') return; }
 };
 document.addEventListener('input', onField);
 document.addEventListener('change', onField);
