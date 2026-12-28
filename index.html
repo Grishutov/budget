@@ -882,6 +882,17 @@ function submitVoice(text){
   if (!p.amount) toast('Не расслышал сумму, введите её на клавиатуре');
   openTx(null, {type:p.type, amount:p.amount ? String(p.amount).replace('.', ',') : '', cat:p.cat, who:p.who, note:p.note});
 }
+/* запись из «Моего дня»: адрес вида #add=50;Бензин открывает заполненную форму, сохраняет человек */
+function fromHash(){
+  const m = /^#add=(.{1,900})$/.exec(location.hash); if (!m || !S.me) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  try {
+    const v = decodeURIComponent(m[1]); const k = v.indexOf(';'); if (k < 0) return;
+    const amount = parseAmt(v.slice(0, k)); const note = v.slice(k + 1).trim().slice(0, 60); const p = parsePhrase(note, S.me);
+    openTx(null, {type:'exp', amount:amount > 0 ? String(amount).replace('.', ',') : '', cat:CATS.exp.some((c) => c.id === p.cat) ? p.cat : 'other', who:p.who, note:note});
+  } catch (e) {}
+}
+window.addEventListener('hashchange', fromHash);
 let rec = null;
 function setMicUi(){ const b = document.querySelector('.mic'); if (b){ b.classList.toggle('on', S.listening); b.setAttribute('aria-label', S.listening ? 'Слушаю, нажмите чтобы остановить' : 'Сказать голосом'); } }
 function startMic(){
@@ -1080,6 +1091,7 @@ onAuthStateChanged(auth, (user) => {
   app.innerHTML = '';
   renderMain();
   if (!S.me) return;
+  fromHash();
   unsubs.push(onSnapshot(query(collection(fdb, 'tx'), orderBy('date', 'desc'), limit(5000)), {includeMetadataChanges: true}, (snap) => {
     S.tx = snap.docs.map((x) => Object.assign({}, x.data(), {id: x.id}));
     if (!snap.metadata.fromCache) S.txReady = true;
