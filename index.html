@@ -158,6 +158,14 @@ button{ cursor:pointer; }
 .day h2{ margin:0 0 6px; font-size:18px; }
 .prow{ display:grid; grid-template-columns:minmax(0,1fr) 96px 62px; gap:8px; align-items:center; padding:6px 0; font-size:14px; font-weight:600; }
 .prow input{ height:44px; width:100%; min-width:0; border-radius:12px; border:1px solid var(--line); background:var(--bg); padding:0 10px; font-size:16px; font-weight:700; }
+.prow.own{ grid-template-columns:minmax(0,1fr) 96px 62px 36px; }
+.due{ padding-bottom:8px; } .due h3{ margin-bottom:2px; }
+@media(max-width:520px){
+  .prow.own{ grid-template-columns:minmax(0,1fr) 96px 36px; padding:10px 0; border-bottom:1px solid var(--line); }
+  .prow.own .pt{ grid-column:1 / 3; } .prow.own .xbtn{ grid-column:3; grid-row:1; }
+  .prow.own .pt + input{ grid-column:1; } .prow.own .pt + input + input{ grid-column:2; }
+  .prow.own small{ display:none; }
+}
 .prow small{ font-size:12px; color:var(--muted); font-weight:700; }
 .pf{ display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr); gap:8px; padding:8px 0; font-size:14px; border-bottom:1px solid var(--line); }
 .pf:last-of-type{ border-bottom:0; }
@@ -252,6 +260,7 @@ const PLAN_EXP = [
 ];
 
 const PLAN_MY = [['m_share','Взнос в общий бюджет','home'], ['m_net','Связь и подписки','fun'], ['m_car','Машина','car'], ['m_loan','Кредит или рассрочка','other']];
+const PLAN_HINT = ['За телефон', 'За интернет', 'За Claude'];
 
 /* ---------- утилиты ---------- */
 const pad = (n) => String(n).padStart(2, '0');
@@ -345,9 +354,9 @@ const KW_EXP = [
   ['car', /(бензин|топлив|заправ|petrolina|петролин|esso|эссо|shell|шелл|парковк|мойк|шиномонтаж|автосервис|страховк|техосмотр|машин)/],
   ['kids', /(садик|детсад|сад\b|школ|кружок|секци|игрушк|детск|дочк|дочер|няня|nursery)/],
   ['health', /(аптек|врач|клиник|анализ|стоматолог|зуб|лекарств|больниц|педиатр|pharmacy)/],
-  ['home', /(аренд|электричеств|свет\b|eac|вода\b|воду|интернет|cyta|цита|epic|эпик|primetel|ремонт|ikea|икеа|хозтовар|коммунал)/],
+  ['home', /(аренд|электричеств|свет\b|eac|вода\b|воду|интернет|cyta|цита|epic|эпик|primetel|телефон|связь|ремонт|ikea|икеа|хозтовар|коммунал)/],
   ['clothes', /(одежд|обув|zara|зара|h&m|кроссовк|куртк|плать)/],
-  ['fun', /(кино|театр|аттракцион|развлеч|подписк|netflix|нетфликс|spotify|спотифай|youtube|ютуб)/],
+  ['fun', /(кино|театр|аттракцион|развлеч|подписк|claude|клод|chatgpt|icloud|netflix|нетфликс|spotify|спотифай|youtube|ютуб)/],
   ['travel', /(билет|отель|гостиниц|самол|перел[её]т|поездк|авиа|booking|букинг|airbnb|такси|bolt|болт|автобус)/]
 ];
 const KW_INC = [
@@ -456,6 +465,29 @@ async function hubSend(force){
   const sig = JSON.stringify(body); if (!force && sig === hubSig) return false;
   body.at = new Date().toISOString();
   try { await fetch(url, {method: 'POST', mode: 'no-cors', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(body)}); hubSig = sig; return true; } catch (e) { return false; }
+}
+/* ---------- напоминания о платежах ----------
+   За 3 дня до срока и ещё 5 дней после, пока не нажато «Оплачено». Просрочку показываем только для платежей, заведённых до срока. */
+function duePays(w){
+  return inW(w, () => {
+    const paid = S.config.paid || {}, now = Date.parse(today()), out = [];
+    (S.config.recurring || []).forEach((r) => {
+      if (r.type === 'inc' || !(r.amount > 0)) return;
+      [-1, 0, 1].forEach((k) => {
+        const m = shiftMonth(ym(new Date()), k), date = m + '-' + pad(Math.min(Number(r.day) || 1, dim(m)));
+        const d = Math.round((Date.parse(date) - now) / 864e5);
+        if (d > 3 || d < -5 || (d < 0 && !(r.since && r.since <= date)) || (paid[r.id] || '') >= date) return;
+        out.push({id:r.id, w:w, title:r.title, amount:r.amount, date:date, d:d});
+      });
+    });
+    return out;
+  });
+}
+function dueCard(){
+  if (S.month !== ym(new Date())) return '';
+  const l = duePays('f').concat(mine() ? duePays('m') : []).sort((a, b) => a.date.localeCompare(b.date)); if (!l.length) return '';
+  const when = (x) => x.d === 0 ? 'сегодня' : x.d === 1 ? 'завтра' : x.d === 2 ? 'послезавтра' : x.d > 2 ? 'через ' + x.d + ' дня' : 'срок был ' + new Date(x.date + 'T12:00').toLocaleDateString('ru-RU', {day:'numeric', month:'long'});
+  return '<section class="card due"><h3>Скоро платежи</h3>' + l.map((x) => '<div class="srow"><span class="mid"><div>' + esc(x.title) + ', ' + money(x.amount) + '</div><div class="meta"' + (x.d <= 0 ? ' style="color:var(--warn);font-weight:700"' : '') + '>' + when(x) + (mine() && x.w === 'f' ? ', общий' : '') + '</div></span><button class="chip" data-a="paid" data-w="' + x.w + '" data-id="' + esc(x.id) + '" data-v="' + x.date + '" aria-label="' + esc(x.title) + ': оплачено">Оплачено</button></div>').join('') + '</section>';
 }
 function dayCard(){
   if (S.month !== ym(new Date()) || (!S.cfgReady && !S.config.plan)) return '';
@@ -578,7 +610,7 @@ function viewHome(){
   const inc = sum(list, 'inc'), exp = sum(list, 'exp');
   const heroStyle = v === 'f' ? 'background:var(--hero);color:var(--heroInk)' : 'background:var(--' + v + ');color:var(--onAccent)';
   const lim = limitsTotal(); const dl = daysLeft(S.month);
-  let h = header(mine() ? 'Мой бюджет' : 'Семейный бюджет') + banners() + voiceBar() + dayCard();
+  let h = header(mine() ? 'Мой бюджет' : 'Семейный бюджет') + banners() + voiceBar() + dueCard() + dayCard();
   if (!mine()) h += '<div class="seg" role="tablist">' + [['f','Семья'],['s','Сергей'],['i','Ирина']].map(([k, n]) => '<button role="tab" aria-selected="' + (v === k) + '" class="' + (v === k ? 'on' : '') + '" data-a="view" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
   h += '<section class="hero" style="' + heroStyle + '"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="lbl">Остаток за месяц' + (v === 'f' ? '' : ', ' + WHO[v]) + '</span>'
     + (dl ? '<span class="pill">' + dl + ' дн. до конца</span>' : '') + '</div>'
@@ -765,13 +797,13 @@ function openPlan(){
   const push = (r) => { used[r.id] = 1; rows.push(r); };
   (mine() ? [S.me] : ['s','i']).forEach((w) => { const r = rec.find((x) => x.type === 'inc' && x.cat === 'salary' && x.who === w); push(r ? Object.assign({}, r) : {id:'p_inc_' + w, title:mine() ? 'Зарплата' : 'Взнос или зарплата', type:'inc', cat:'salary', who:w, amount:'', day:''}); });
   rec.forEach((r) => { if (r.type === 'inc' && !used[r.id]) push(Object.assign({}, r)); });
-  (mine() ? PLAN_MY : PLAN_EXP).forEach(([id, t, c]) => { const r = rec.find((x) => x.id === id); push(r ? Object.assign({}, r) : {id:id, title:t, type:'exp', cat:c, who:mine() ? S.me : 'f', amount:'', day:1}); });
+  if (!rec.some((r) => r.type !== 'inc')) (mine() ? PLAN_MY : PLAN_EXP).forEach(([id, t, c]) => { const r = rec.find((x) => x.id === id); push(r ? Object.assign({}, r) : {id:id, title:t, type:'exp', cat:c, who:mine() ? S.me : 'f', amount:'', day:1}); });
   rec.forEach((r) => { if (!used[r.id]) push(Object.assign({}, r)); });
   const sh = {kind:'plan', rows:rows, save:(S.config.plan || {}).save || ''};
-  rows.forEach((r, k) => { sh['pa' + k] = r.amount; sh['pd' + k] = r.day; });
+  rows.forEach((r, k) => { sh['pt' + k] = r.title; sh['pa' + k] = r.amount; sh['pd' + k] = r.day; });
   S.sheet = sh; renderSheet();
 }
-const planRows = (sh) => sh.rows.map((r, k) => Object.assign({}, r, {amount:parseAmt(sh['pa' + k]), day:Math.round(Number(sh['pd' + k])) || 0}));
+const planRows = (sh) => sh.rows.map((r, k) => Object.assign({}, r, {title:String(sh['pt' + k] || '').trim().slice(0, 30), amount:parseAmt(sh['pa' + k]), day:Math.round(Number(sh['pd' + k])) || 0})).filter((r) => !r.gone);
 function planOut(sh){
   const r = planSum(planRows(sh), parseAmt(sh.save));
   if (!r.inc) return 'Впишите хотя бы один доход.';
@@ -779,14 +811,18 @@ function planOut(sh){
   return 'На жизнь остаётся <b>' + money(r.pool) + '</b> в месяц, это примерно <b>' + money(Math.floor(r.pool / 30)) + ' в день</b>' + (mine() ? '' : ' на семью') + '.' + (r.goals ? ' Цели уже вычтены: ' + money(r.goals) + ' в месяц.' : '');
 }
 function sheetPlan(sh){
-  const line = (r, k) => '<div class="prow"><span>' + esc(r.title) + (r.type === 'inc' && !mine() ? ', ' + WHO[r.who] : '') + '</span>'
+  const line = (r, k) => r.gone ? '' : '<div class="prow' + (r.type === 'inc' ? '' : ' own') + '">' + (r.type === 'inc' ? '<span>' + esc(r.title) + (mine() ? '' : ', ' + WHO[r.who]) + '</span>' : '<input id="pt' + k + '" class="pt" type="text" maxlength="30" data-f="pt' + k + '" value="' + esc(sh['pt' + k]) + '" placeholder="Название" aria-label="Название платежа">')
     + '<input id="pa' + k + '" type="number" inputmode="decimal" min="0" data-f="pa' + k + '" value="' + esc(sh['pa' + k]) + '" placeholder="€" aria-label="' + esc(r.title) + ', сумма">'
-    + '<input id="pd' + k + '" type="number" inputmode="numeric" min="1" max="31" data-f="pd' + k + '" value="' + esc(sh['pd' + k]) + '" placeholder="1–31" aria-label="' + esc(r.title) + ', день месяца"></div>';
+    + '<input id="pd' + k + '" type="number" inputmode="numeric" min="1" max="31" data-f="pd' + k + '" value="' + esc(sh['pd' + k]) + '" placeholder="число" aria-label="' + esc(r.title) + ', день месяца">' + (r.type === 'inc' ? '' : '<button class="xbtn" data-a="delpay" data-v="' + k + '" aria-label="Убрать платёж">' + svg(I.close, 16) + '</button>') + '</div>';
   const cols = '<div class="prow" style="padding:0"><small></small><small>Сумма, €</small><small>Число</small></div>';
+  const has = planRows(sh).map((r) => r.title.toLowerCase());
+  const hints = (mine() ? PLAN_MY : PLAN_EXP).filter((x) => !sh.rows.some((r) => r.id === x[0] && !r.gone)).map((x) => [x[0], x[1]]).concat(PLAN_HINT.map((n) => ['', n])).filter((x) => !has.includes(x[1].toLowerCase()));
   const pick = (t) => sh.rows.map((r, k) => (r.type === 'inc') === t ? line(r, k) : '').join('');
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">' + (mine() ? 'Мой план месяца' : 'Общий план месяца') + '</span><span class="icon ghost"></span></div>'
     + '<div class="card"><h3>1. Доходы</h3>' + cols + pick(true) + '</div>'
-    + '<div class="card"><h3>2. Обязательные платежи</h3><p class="note" style="margin:0 0 6px">Лишнее оставьте пустым. Для счетов за свет хватит средней суммы, потом поправите запись.</p>' + cols + pick(false) + '</div>'
+    + '<div class="card"><h3>2. Обязательные платежи</h3><p class="note" style="margin:0 0 6px">Название можно менять. За 3 дня до указанного числа на главной появится напоминание. Для счетов за свет хватит средней суммы.</p>' + cols.replace('prow"', 'prow own"').replace('</div>', '<small></small></div>') + pick(false)
+    + '<button class="secondary" data-a="addpay" data-v="">+ Добавить платёж</button>'
+    + (hints.length ? '<div class="chips" style="margin:10px 0 0">' + hints.map((x) => '<button class="chip" data-a="addpay" data-id="' + x[0] + '" data-v="' + esc(x[1]) + '">+ ' + esc(x[1]) + '</button>').join('') + '</div>' : '') + '</div>'
     + '<div class="card"><h3>3. Сколько ещё откладывать</h3><p class="note" style="margin:0 0 6px">Цели со сроком вычитаются сами, их сюда не пишите.</p><label class="fld">В месяц, €<input id="psave" type="number" inputmode="decimal" min="0" data-f="save" value="' + esc(sh.save) + '" placeholder="0"></label></div>'
     + '<div class="banner" id="planOut" aria-live="polite">' + planOut(sh) + '</div>'
     + '<button class="primary" data-a="saveplan">Сохранить план</button>'
@@ -1065,9 +1101,11 @@ const A = {
     const sh = S.sheet; const rows = planRows(sh).filter((r) => r.amount > 0);
     if (!rows.some((r) => r.type === 'inc')){ toast('Впишите хотя бы один доход'); return; }
     const bad = rows.find((r) => !(r.day >= 1 && r.day <= 31));
-    if (bad){ toast(bad.title + (bad.type === 'inc' ? ', ' + WHO[bad.who] : '') + ': укажите число от 1 до 31'); return; }
+    if (bad){ toast((bad.title || 'Платёж') + (bad.type === 'inc' ? ', ' + WHO[bad.who] : '') + ': укажите число от 1 до 31'); return; }
+    if (rows.some((r) => !r.title)){ toast('Впишите название платежа'); return; }
     const old = {}; (S.config.recurring || []).forEach((r) => { old[r.id] = r; });
     const m = ym(new Date());
+    rows.forEach((r) => { if (!r.cat) r.cat = CATS.exp.some((c) => c.id === parsePhrase(r.title).cat) ? parsePhrase(r.title).cat : 'other'; if (!r.since && !old[r.id]) r.since = today(); });
     S.config.recurring = rows;
     S.config.plan = {save:parseAmt(sh.save), start:(S.config.plan || {}).start || today()};
     closeSheet(); saveConfig(); toast('План сохранён');
@@ -1078,6 +1116,17 @@ const A = {
     }
     applyRecurring();
   },
+  paid: (d) => {
+    const w = d.w === 'm' ? 'm' : 'f'; if (!wReady(w)) return;
+    inW(w, () => { S.config.paid = Object.assign({}, S.config.paid || {}, {[d.id]: d.v}); saveConfig(); }); renderMain(); toast('Отмечено: оплачено');
+  },
+  addpay: (d) => {
+    const sh = S.sheet, def = (mine() ? PLAN_MY : PLAN_EXP).find((x) => x[0] === d.id), k = sh.rows.length;
+    sh.rows.push({id:def ? def[0] : uid('r'), title:'', type:'exp', cat:def ? def[2] : '', who:mine() ? S.me : 'f'});
+    sh['pt' + k] = d.v || ''; sh['pa' + k] = ''; sh['pd' + k] = ''; renderSheet();
+    const i = document.getElementById((d.v ? 'pa' : 'pt') + k); if (i) i.focus();
+  },
+  delpay: (d) => { S.sheet.rows[Number(d.v)].gone = true; renderSheet(); },
   goal: (d) => { if (S.readOnly){ toast('У вас доступ только на просмотр.'); return; } const g = (S.config.goals || []).find((x) => x.id === d.id); S.sheet = {kind:'goal', id:g ? g.id : '', gt:g ? g.title : '', gg:g ? g.target : '', gs:g ? g.saved : '', gd:g ? g.date || '' : '', w:cur, gw:cur, ga:'', confirm:false}; renderSheet(); },
   savegoal: () => {
     const sh = S.sheet; const g = goalFrom(sh);
@@ -1116,7 +1165,7 @@ const A = {
   addr: () => {
     const sh = S.sheet; const t = (sh.rt || '').trim(); const a = parseAmt(sh.ra); const day = Math.round(Number(sh.rd));
     if (!t || !(a > 0) || !(day >= 1 && day <= 31)){ toast('Заполните название, сумму и день месяца (1–31)'); return; }
-    S.config.recurring = (S.config.recurring || []).concat([{id:uid('r'), title:t.slice(0, 30), amount:a, day:day, cat:sh.rc, who:mine() ? S.me : sh.rw || 'f', type:sh.rtype === 'inc' ? 'inc' : 'exp'}]);
+    S.config.recurring = (S.config.recurring || []).concat([{id:uid('r'), title:t.slice(0, 30), amount:a, day:day, cat:sh.rc, who:mine() ? S.me : sh.rw || 'f', type:sh.rtype === 'inc' ? 'inc' : 'exp', since:today()}]);
     sh.rt = ''; sh.ra = ''; sh.rd = ''; saveConfig(); renderSheet(); toast('Платёж добавлен'); applyRecurring();
   },
   delr: (d) => { S.config.recurring = (S.config.recurring || []).filter((r) => r.id !== d.id); saveConfig(); renderSheet(); },
@@ -1179,7 +1228,7 @@ onAuthStateChanged(auth, (user) => {
       after();
     }, fail));
     unsubs.push(onSnapshot(doc(fdb, path('config'), 'main'), {includeMetadataChanges: true}, (snap) => {
-      if (snap.exists()){ const c = snap.data() || {}; W[w].config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : [], hub: c.hub || ''}; }
+      if (snap.exists()){ const c = snap.data() || {}; W[w].config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : [], paid: Object.assign({}, c.paid || {}), hub: c.hub || ''}; }
       if (!snap.metadata.fromCache) W[w].cfgReady = true;
       after();
     }, fail));
