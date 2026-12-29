@@ -394,22 +394,27 @@ function parsePhrase(text, defWho){
 /* ---------- регулярные платежи ---------- */
 function applyRecurring(){
   if (!S.txReady || !S.cfgReady || S.readOnly) return;
-  const now = new Date(); const m = ym(now); const key = m + ':' + JSON.stringify(S.config.recurring);
+  const now = new Date(); const m = ym(now); const key = m + ':' + JSON.stringify([S.config.recurring, S.config.plan]);
   if (W[cur].rec === key) return;
   W[cur].rec = key;
   for (const r of S.config.recurring){
     if (!r || !(r.amount > 0)) continue;
     const day = Math.min(Number(r.day) || 1, dim(m));
     if (day > now.getDate()) continue;
+    const bm = recMonth(r, m); if (bm < startM()) continue;
     const id = 'rec_' + r.id + '_' + m.replace('-', '');
     if (S.tx.some((t) => t.id === id)) continue;
-    putTx(id, {amount:r.amount, type:r.type || 'exp', who:r.who || 'f', cat:r.cat, note:r.title || '', date:m + '-' + pad(day), createdAt:Date.now(), rec:r.id});
+    putTx(id, Object.assign({amount:r.amount, type:r.type || 'exp', who:r.who || 'f', cat:r.cat, note:r.title || '', date:m + '-' + pad(day), createdAt:Date.now(), rec:r.id}, bm !== m ? {m:bm} : {}));
   }
 }
 
 /* ---------- расчёты ---------- */
 const live = () => S.tx.filter((t) => !t.void);
-const inMonth = (m) => live().filter((t) => (t.date || '').slice(0, 7) === m);
+/* t.m – месяц бюджета, если он не совпадает с датой: зарплата 28 декабря может быть деньгами на январь */
+const txMonth = (t) => t.m || (t.date || '').slice(0, 7);
+const inMonth = (m) => live().filter((t) => txMonth(t) === m);
+const startM = () => ((S.config.plan || {}).start || '').slice(0, 7);
+const recMonth = (r, m) => r.type === 'inc' && (S.config.plan || {}).payNext ? shiftMonth(m, 1) : m;
 const viewNow = () => mine() ? 'f' : S.view;
 const forView = (list, v) => v === 'f' ? list : list.filter((t) => t.who === v);
 const sum = (list, type) => list.reduce((a, t) => a + (t.type === type ? Number(t.amount) || 0 : 0), 0);
@@ -434,7 +439,7 @@ const manual = () => Number((S.config.plan || {}).manual) || 0; /* лимит в
 const poolFor = (m) => { const n = dim(m) - planFrom(m) + 1; return manual() ? manual() * n - goalsMonth() * n / dim(m) : planSum().pool * n / dim(m); };
 const lifeSpent = (m) => inMonth(m).filter((t) => everyday(t) && Number(t.date.slice(8, 10)) >= planFrom(m));
 function daily(){
-  if (!S.config.plan) return null;
+  if (!S.config.plan || startM() > ym(new Date())) return null;
   const m = ym(new Date()), td = today(), left = daysLeft(m), l = lifeSpent(m);
   const spent = sum(l.filter((t) => t.date === td), 'exp'), rest = sum(l.filter((t) => t.date !== td), 'exp');
   const pool = poolFor(m), base = (pool - rest) / left, free = pool - rest - spent;
@@ -456,7 +461,7 @@ function hubMove(){
 function hubBody(){
   const d = daily(); const m = ym(new Date()); const r2 = (n) => Math.round(n * 100) / 100;
   const top = Object.entries(byCat(inMonth(m).filter((t) => !t.rec))).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => [cat(k).n, r2(v)]);
-  return {v: 1, day: today(), plan: d ? {now: r2(d.now), base: r2(d.base), spent: r2(d.spent), free: r2(d.free), nextPool: r2(poolFor(shiftMonth(m, 1)))} : null, top: top};
+  return {v: 1, day: today(), plan: d ? {now: r2(d.now), base: r2(d.base), spent: r2(d.spent), free: r2(d.free), nextPool: r2(poolFor(shiftMonth(m, 1)))} : null, starts: S.config.plan && !d ? S.config.plan.start : '', startPool: S.config.plan && !d ? r2(poolFor(startM())) : 0, top: top};
 }
 async function hubSend(force){
   const url = hubUrl(); const ok = (w) => w.txReady && w.cfgReady;
@@ -476,7 +481,7 @@ function duePays(w){
       [-1, 0, 1].forEach((k) => {
         const m = shiftMonth(ym(new Date()), k), date = m + '-' + pad(Math.min(Number(r.day) || 1, dim(m)));
         const d = Math.round((Date.parse(date) - now) / 864e5);
-        if (d > 3 || d < -5 || (d < 0 && !(r.since && r.since <= date)) || (paid[r.id] || '') >= date) return;
+        if (d > 3 || d < -5 || (d < 0 && !(r.since && r.since <= date)) || (paid[r.id] || '') >= date || date.slice(0, 7) < startM()) return;
         out.push({id:r.id, w:w, title:r.title, amount:r.amount, date:date, d:d});
       });
     });
@@ -492,6 +497,11 @@ function dueCard(){
 function dayCard(){
   if (S.month !== ym(new Date()) || (!S.cfgReady && !S.config.plan)) return '';
   const d = daily();
+  if (S.config.plan && startM() > S.month){
+    const m = startM(), n = Math.floor(poolFor(m) / dim(m));
+    return '<section class="card day"><div style="display:flex;justify-content:space-between;align-items:center"><h2>План начнётся ' + dayLabel(m + '-01') + '</h2><button class="link" style="padding:4px 0" data-a="plan">Изменить</button></div>'
+      + (n > 0 ? '<div class="note">Тогда можно будет тратить <b>' + money(n) + ' в день</b>.' + (goalsMonth() ? ' Взнос на цели уже вычтен: ' + money(goalsMonth()) + ' в месяц.' : '') + '</div>' : '<div class="note">План не сходится: обязательные платежи и цели больше доходов.</div>') + '</section>';
+  }
   if (!d) return '<section class="card day"><h2>' + (mine() ? 'Сколько я могу тратить в день?' : 'Сколько можно тратить в день?') + '</h2><p class="note" style="margin:0 0 12px">' + (mine() ? 'Впишите зарплату, взнос в общий бюджет и свои платежи. Цели со сроком вычтутся сами.' : 'Впишите взносы или зарплаты, обязательные платежи и сколько хотите откладывать. Приложение само посчитает дневной лимит.') + '</p><button class="primary" data-a="plan">Составить план</button><button class="secondary" data-a="manual">Просто задать лимит в день</button></section>';
   const tail = d.left > 1 ? 'Завтра и дальше по ' + money(Math.max(0, Math.floor(d.next))) + ' в день.' : 'Это последний день месяца.';
   let h = '<section class="card day"><div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">' + (d.now >= 0 ? 'Сегодня ещё можно' : 'Сегодня сверх лимита') + '</span><button class="link" style="padding:4px 0" data-a="' + (manual() ? 'manual' : 'plan') + '">Изменить</button></div>';
@@ -591,7 +601,7 @@ function voiceBar(){
 function rowHtml(t, showDate){
   const c = cat(t.cat);
   const title = t.note ? esc(t.note) : c.n;
-  const meta = [c.n !== title ? c.n : '', mine() ? '' : WHO[t.who] || '', t.big ? 'крупная' : '', showDate ? dayLabel(t.date) : ''].filter(Boolean).join(', ');
+  const meta = [c.n !== title ? c.n : '', mine() ? '' : WHO[t.who] || '', t.big ? 'крупная' : '', t.m ? 'на ' + monthName(t.m).toLowerCase() : '', showDate ? dayLabel(t.date) : ''].filter(Boolean).join(', ');
   return '<button class="row" data-a="edit" data-id="' + esc(t.id) + '">'
     + '<span class="av" style="background:var(--' + (t.who || 'f') + ')">' + (INI[t.who] || 'О') + '</span>'
     + '<span class="mid"><div class="ttl">' + title + (t.rec ? ' <span style="color:var(--muted);font-weight:600">↻</span>' : '') + '</div><div class="meta">' + esc(meta) + '</div></span>'
@@ -800,6 +810,9 @@ function openPlan(){
   if (!rec.some((r) => r.type !== 'inc')) (mine() ? PLAN_MY : PLAN_EXP).forEach(([id, t, c]) => { const r = rec.find((x) => x.id === id); push(r ? Object.assign({}, r) : {id:id, title:t, type:'exp', cat:c, who:mine() ? S.me : 'f', amount:'', day:1}); });
   rec.forEach((r) => { if (!used[r.id]) push(Object.assign({}, r)); });
   const sh = {kind:'plan', rows:rows, save:(S.config.plan || {}).save || ''};
+  const p = S.config.plan || {}, late = rows.some((r) => r.type === 'inc' && Number(r.day) >= 20);
+  sh.pstart = p.start ? (startM() > ym(new Date()) ? 'next' : 'now') : new Date().getDate() >= 20 ? 'next' : 'now';
+  sh.pnext = (p.payNext == null ? late : p.payNext) ? 'next' : 'same';
   rows.forEach((r, k) => { sh['pt' + k] = r.title; sh['pa' + k] = r.amount; sh['pd' + k] = r.day; });
   S.sheet = sh; renderSheet();
 }
@@ -810,7 +823,9 @@ function planOut(sh){
   if (r.pool <= 0) return '<b style="color:var(--warn)">Не сходится: не хватает ' + money(-r.pool) + '.</b> ' + (r.goals ? 'На цели уходит ' + money(r.goals) + ' в месяц: сдвиньте срок или проверьте платежи.' : 'Уменьшите накопления или проверьте платежи.');
   return 'На жизнь остаётся <b>' + money(r.pool) + '</b> в месяц, это примерно <b>' + money(Math.floor(r.pool / 30)) + ' в день</b>' + (mine() ? '' : ' на семью') + '.' + (r.goals ? ' Цели уже вычтены: ' + money(r.goals) + ' в месяц.' : '');
 }
+const opt = (l, v) => l.map(([k, n]) => '<option value="' + k + '"' + (k === v ? ' selected' : '') + '>' + n + '</option>').join('');
 function sheetPlan(sh){
+  const cm = ym(new Date()), nm = shiftMonth(cm, 1);
   const line = (r, k) => r.gone ? '' : '<div class="prow' + (r.type === 'inc' ? '' : ' own') + '">' + (r.type === 'inc' ? '<span>' + esc(r.title) + (mine() ? '' : ', ' + WHO[r.who]) + '</span>' : '<input id="pt' + k + '" class="pt" type="text" maxlength="30" data-f="pt' + k + '" value="' + esc(sh['pt' + k]) + '" placeholder="Название" aria-label="Название платежа">')
     + '<input id="pa' + k + '" type="number" inputmode="decimal" min="0" data-f="pa' + k + '" value="' + esc(sh['pa' + k]) + '" placeholder="€" aria-label="' + esc(r.title) + ', сумма">'
     + '<input id="pd' + k + '" type="number" inputmode="numeric" min="1" max="31" data-f="pd' + k + '" value="' + esc(sh['pd' + k]) + '" placeholder="число" aria-label="' + esc(r.title) + ', день месяца">' + (r.type === 'inc' ? '' : '<button class="xbtn" data-a="delpay" data-v="' + k + '" aria-label="Убрать платёж">' + svg(I.close, 16) + '</button>') + '</div>';
@@ -819,14 +834,15 @@ function sheetPlan(sh){
   const hints = (mine() ? PLAN_MY : PLAN_EXP).filter((x) => !sh.rows.some((r) => r.id === x[0] && !r.gone)).map((x) => [x[0], x[1]]).concat(PLAN_HINT.map((n) => ['', n])).filter((x) => !has.includes(x[1].toLowerCase()));
   const pick = (t) => sh.rows.map((r, k) => (r.type === 'inc') === t ? line(r, k) : '').join('');
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">' + (mine() ? 'Мой план месяца' : 'Общий план месяца') + '</span><span class="icon ghost"></span></div>'
-    + '<div class="card"><h3>1. Доходы</h3>' + cols + pick(true) + '</div>'
+    + '<div class="card"><h3>1. Доходы</h3>' + cols + pick(true) + '<label class="fld" style="margin-top:8px">Зарплата – это деньги на<select data-f="pnext">' + opt([['next', 'следующий месяц (пришла в конце месяца)'], ['same', 'тот же месяц']], sh.pnext) + '</select></label></div>'
     + '<div class="card"><h3>2. Обязательные платежи</h3><p class="note" style="margin:0 0 6px">Название можно менять. За 3 дня до указанного числа на главной появится напоминание. Для счетов за свет хватит средней суммы.</p>' + cols.replace('prow"', 'prow own"').replace('</div>', '<small></small></div>') + pick(false)
     + '<button class="secondary" data-a="addpay" data-v="">+ Добавить платёж</button>'
     + (hints.length ? '<div class="chips" style="margin:10px 0 0">' + hints.map((x) => '<button class="chip" data-a="addpay" data-id="' + x[0] + '" data-v="' + esc(x[1]) + '">+ ' + esc(x[1]) + '</button>').join('') + '</div>' : '') + '</div>'
     + '<div class="card"><h3>3. Сколько ещё откладывать</h3><p class="note" style="margin:0 0 6px">Цели со сроком вычитаются сами, их сюда не пишите.</p><label class="fld">В месяц, €<input id="psave" type="number" inputmode="decimal" min="0" data-f="save" value="' + esc(sh.save) + '" placeholder="0"></label></div>'
+    + '<div class="card"><h3>4. С какого месяца считать</h3><label class="fld">Первый месяц плана<select id="pstart" data-f="pstart">' + opt([['now', monthName(cm, true)], ['next', monthName(nm, true)]], sh.pstart) + '</select></label><p class="note">Платежи за более ранние месяцы не записываются.</p></div>'
     + '<div class="banner" id="planOut" aria-live="polite">' + planOut(sh) + '</div>'
     + '<button class="primary" data-a="saveplan">Сохранить план</button>'
-    + '<p class="note">Зарплаты и платежи будут записываться сами каждый месяц в указанное число. Если число в этом месяце уже прошло, запись появится сразу.</p>';
+    + '<p class="note">Зарплаты и платежи будут записываться сами каждый месяц в указанное число, начиная с первого месяца плана.</p>';
 }
 function sheetManual(sh){
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Лимит в день</span><span class="icon ghost"></span></div>'
@@ -1059,6 +1075,7 @@ const A = {
     if (to === 'm' && W.m.denied){ wReady('m'); return; }
     const data = {amount:amount, type:sh.type, who:to === 'm' ? S.me : sh.who, cat:sh.cat, date:sh.date || today(), note:(sh.note || '').trim().slice(0, 60), createdAt:prev && prev.createdAt ? prev.createdAt : Date.now(), by:S.me || ''};
     if (prev && prev.rec) data.rec = prev.rec;
+    if (prev && prev.m && prev.date === data.date && data.type === 'inc') data.m = prev.m;
     if (sh.big && sh.type === 'exp' && !data.rec) data.big = true;
     if (prev && prev.demo) data.demo = true;
     const keepOpen = sh.mode === 'new';
@@ -1066,7 +1083,7 @@ const A = {
     closeSheet();
     const ok = inW(to, () => putTx(id, data));
     if (ok && from !== to) inW(from, () => delTx(id));
-    if (ok){ toast(keepOpen ? 'Сохранено' + (to === 'm' ? ' в «Мой»' : '') + ': ' + (data.type === 'inc' ? '+' : '−') + money(amount) : 'Изменения сохранены'); if (data.date.slice(0, 7) !== S.month){ S.month = data.date.slice(0, 7); renderMain(); } }
+    if (ok){ toast(keepOpen ? 'Сохранено' + (to === 'm' ? ' в «Мой»' : '') + ': ' + (data.type === 'inc' ? '+' : '−') + money(amount) : 'Изменения сохранены'); if (txMonth(data) !== S.month){ S.month = txMonth(data); renderMain(); } }
   },
   deltx: () => { S.sheet.confirm = true; renderSheet(); },
   delno: () => { S.sheet.confirm = false; renderSheet(); },
@@ -1093,7 +1110,7 @@ const A = {
     if (!S.cfgReady){ toast('Нет связи с базой, попробуйте через несколько секунд'); return; }
     const v = parseAmt(S.sheet.mday); if (!(v > 0)){ toast('Введите сумму в день'); return; }
     const p = S.config.plan || {};
-    S.config.plan = {save:p.save || 0, start:p.start || today(), manual:v};
+    S.config.plan = {save:p.save || 0, start:p.start && p.start <= today() ? p.start : today(), manual:v, payNext:!!p.payNext};
     closeSheet(); saveConfig(); toast('Лимит сохранён');
   },
   saveplan: async () => {
@@ -1107,13 +1124,18 @@ const A = {
     const m = ym(new Date());
     rows.forEach((r) => { if (!r.cat) r.cat = CATS.exp.some((c) => c.id === parsePhrase(r.title).cat) ? parsePhrase(r.title).cat : 'other'; if (!r.since && !old[r.id]) r.since = today(); });
     S.config.recurring = rows;
-    S.config.plan = {save:parseAmt(sh.save), start:(S.config.plan || {}).start || today()};
+    const was = (S.config.plan || {}).start || '';
+    S.config.plan = {save:parseAmt(sh.save), start:sh.pstart === 'next' ? shiftMonth(m, 1) + '-01' : was && was <= today() ? was : today(), payNext:sh.pnext === 'next'};
     closeSheet(); saveConfig(); toast('План сохранён');
-    /* сумма платежа изменилась: поправить запись этого месяца, если её не меняли руками */
+    /* записи этого месяца: убрать те, что раньше начала плана, поправить месяц зарплаты и сумму, если её не меняли руками */
     for (const r of rows){
-      const o = old[r.id]; const t = o && S.tx.find((x) => x.id === 'rec_' + r.id + '_' + m.replace('-', ''));
-      if (t && !t.void && t.amount === o.amount && r.amount !== o.amount){ const c = Object.assign({}, t, {amount:r.amount}); delete c.id; putTx(t.id, c); }
+      const o = old[r.id]; const t = S.tx.find((x) => x.id === 'rec_' + r.id + '_' + m.replace('-', '')); if (!t || t.void) continue;
+      const bm = recMonth(r, m); if (bm < startM()){ delTx(t.id); continue; }
+      const c = Object.assign({}, t); delete c.id; delete c.m; if (bm !== m) c.m = bm;
+      if (o && t.amount === o.amount) c.amount = r.amount;
+      if (c.amount !== t.amount || (c.m || '') !== (t.m || '')) putTx(t.id, c);
     }
+    S.tx = S.tx.filter((t) => !(t.rec && t.date.slice(0, 7) === m && txMonth(t) < startM()));
     applyRecurring();
   },
   paid: (d) => {
