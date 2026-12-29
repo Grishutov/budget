@@ -127,6 +127,10 @@ button{ cursor:pointer; }
 .amount{ text-align:center; font-size:42px; font-weight:700; margin:6px 0 12px; overflow-wrap:anywhere; }
 
 .wal button{ display:flex; align-items:center; justify-content:center; gap:6px; }
+
+.balb{ text-align:left; border:0; border-radius:14px; background:var(--bg); padding:10px 12px; min-width:0; }
+.balb b{ display:block; font-size:20px; margin:2px 0; } .balb small{ display:block; font-size:12px; color:var(--muted); }
+.balc .two{ margin:10px 0 0; grid-template-columns:1fr 1fr; }
 .who3{ display:flex; gap:8px; margin-bottom:12px; }
 .who3 button{ flex:1; height:44px; border-radius:14px; border:2px solid var(--line); background:var(--card); font-weight:800; font-size:14px; }
 .catgrid{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; margin-bottom:12px; }
@@ -364,7 +368,7 @@ const KW_INC = [
   ['refund', /(возврат|вернул|долг|к[эе]шб[эе]к|cashback)/], ['gift', /(подар)/]
 ];
 const INC_RX = /(^|[^а-яё])(доход|получил|получила|пришл|зарплат|аванс|преми|возврат|вернул|вернули|к[эе]шб[эе]к|подработ)/;
-const STOP = new Set(['расход','расходы','затраты','затрата','потратил','потратила','потрачено','купил','купила','оплатил','оплатила','заплатил','заплатила','доход','получил','получила','за','на','в','во','и','с','евро','евр','eur','euro','€','общее','общие','общий','общая','личное','лично','личная','личный','сергей','сергея','ирина','ирины','запиши','записать','добавь','трата','траты']);
+const STOP = new Set(['наличные','наличными','наличка','наличкой','налом','нал','картой','карта','карты','карточкой','расход','расходы','затраты','затрата','потратил','потратила','потрачено','купил','купила','оплатил','оплатила','заплатил','заплатила','доход','получил','получила','за','на','в','во','и','с','евро','евр','eur','euro','€','общее','общие','общий','общая','личное','лично','личная','личный','сергей','сергея','ирина','ирины','запиши','записать','добавь','трата','траты']);
 function learned(){
   const m = {};
   live().forEach((t) => { const w = (t.note || '').toLowerCase().split(/[^a-zа-яё0-9&]+/i)[0]; if (w && w.length >= 3){ const k = w + '|' + t.type; m[k] = m[k] || {}; m[k][t.cat] = (m[k][t.cat] || 0) + 1; } });
@@ -388,7 +392,8 @@ function parsePhrase(text, defWho){
   const origWords = raw.replace(/[€]/g, ' ').replace(/\d+(?:[.,\s]\d+)*/g, ' ').split(/\s+/).filter((w) => w && !STOP.has(w.toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9&]/gi, '')));
   let note = origWords.join(' ').replace(/^[,.:;\-\s]+|[,.:;\-\s]+$/g, '').slice(0, 60);
   if (note) note = note.charAt(0).toUpperCase() + note.slice(1);
-  return {type: type, amount: amount, cat: c, who: who, note: note};
+  const pay = /(^|[^а-я])(налич|налом|нал([^а-я]|$))/.test(t) ? 'cash' : 'card';
+  return {type: type, amount: amount, cat: c, who: who, note: note, pay: pay};
 }
 
 /* ---------- регулярные платежи ---------- */
@@ -493,6 +498,29 @@ function dueCard(){
   const l = duePays('f').concat(mine() ? duePays('m') : []).sort((a, b) => a.date.localeCompare(b.date)); if (!l.length) return '';
   const when = (x) => x.d === 0 ? 'сегодня' : x.d === 1 ? 'завтра' : x.d === 2 ? 'послезавтра' : x.d > 2 ? 'через ' + x.d + ' дня' : 'срок был ' + new Date(x.date + 'T12:00').toLocaleDateString('ru-RU', {day:'numeric', month:'long'});
   return '<section class="card due"><h3>Скоро платежи</h3>' + l.map((x) => '<div class="srow"><span class="mid"><div>' + esc(x.title) + ', ' + money(x.amount) + '</div><div class="meta"' + (x.d <= 0 ? ' style="color:var(--warn);font-weight:700"' : '') + '>' + when(x) + (mine() && x.w === 'f' ? ', общий' : '') + '</div></span><button class="chip" data-a="paid" data-w="' + x.w + '" data-id="' + esc(x.id) + '" data-v="' + x.date + '" aria-label="' + esc(x.title) + ': оплачено">Оплачено</button></div>').join('') + '</section>';
+}
+/* ---------- карта и наличные ----------
+   bal.card и bal.cash: остаток v, который человек вписал в момент at. Дальше прибавляем доходы и вычитаем расходы, записанные после этого. */
+const PAY = {card:'Карта', cash:'Наличные'};
+const payOf = (t) => t.pay === 'cash' ? 'cash' : 'card';
+/* с моей карты и из моего кошелька платят и личное, и общее: берём личные записи и те общие, что внёс я */
+const myMoney = () => W.m.tx.concat(W.f.tx.filter((t) => t.by === S.me || (t.rec && t.who === S.me))).filter((t) => !t.void);
+function balance(k){
+  const b = (S.config.bal || {})[k]; if (!b) return null;
+  const day = ymd(new Date(b.at));
+  return Math.round(myMoney().reduce((a, t) => payOf(t) === k && (t.createdAt || 0) > b.at && t.date >= day ? a + (t.type === 'inc' ? 1 : -1) * (Number(t.amount) || 0) : a, Number(b.v) || 0) * 100) / 100;
+}
+function balCard(){
+  if (!mine() || S.month !== ym(new Date())) return '';
+  const l = myMoney().filter((t) => txMonth(t) === S.month); const has = ['card', 'cash'].some((k) => balance(k) != null);
+  return '<section class="card balc"><div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">Где деньги</h3><button class="link" style="padding:4px 0" data-a="bal">' + (has ? 'Изменить' : 'Вписать остаток') + '</button></div><div class="two">'
+    + ['card', 'cash'].map((k) => { const b = balance(k); return '<button class="balb" data-a="bal"><small>' + PAY[k] + '</small><b' + (b < 0 ? ' style="color:var(--warn)"' : '') + '>' + (b == null ? '–' : (b < 0 ? '−' : '') + money(b)) + '</b><small>за месяц −' + money(sum(l.filter((t) => payOf(t) === k), 'exp')) + '</small></button>'; }).join('') + '</div></section>';
+}
+function sheetBal(sh){
+  const f = (k, n, ph) => '<label class="fld">' + n + '<input id="' + k + '" type="number" inputmode="decimal" step="any" data-f="' + k + '" value="' + esc(sh[k]) + '" placeholder="' + ph + '"></label>';
+  return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Где деньги</span><span class="icon ghost"></span></div>'
+    + '<div class="card"><h3>Сколько сейчас</h3><div class="two">' + f('bcard', 'На карте, €', '0') + f('bcash', 'Наличными, €', '0') + '</div><p class="note">Посмотрите в банке и в кошельке и впишите как есть. Дальше приложение само прибавляет доходы и вычитает расходы: личные и те общие, что записали вы. Если остаток разошёлся с настоящим, просто впишите его заново.</p><button class="primary" style="margin-top:10px" data-a="savebal">Сохранить</button></div>'
+    + '<div class="card"><h3>Снял или внёс наличные</h3><div class="two">' + f('bmove', 'Сумма, €', '100') + '<label class="fld">Куда<select data-f="bdir">' + opt([['cash', 'Снял с карты'], ['card', 'Внёс на карту']], sh.bdir) + '</select></label></div><p class="note">Это не расход: деньги просто переходят из одного места в другое.</p><button class="secondary" data-a="movebal">Перенести</button></div>';
 }
 function dayCard(){
   if (S.month !== ym(new Date()) || (!S.cfgReady && !S.config.plan)) return '';
@@ -601,7 +629,7 @@ function voiceBar(){
 function rowHtml(t, showDate){
   const c = cat(t.cat);
   const title = t.note ? esc(t.note) : c.n;
-  const meta = [c.n !== title ? c.n : '', mine() ? '' : WHO[t.who] || '', t.big ? 'крупная' : '', t.m ? 'на ' + monthName(t.m).toLowerCase() : '', showDate ? dayLabel(t.date) : ''].filter(Boolean).join(', ');
+  const meta = [c.n !== title ? c.n : '', mine() ? '' : WHO[t.who] || '', t.pay === 'cash' ? 'наличные' : '', t.big ? 'крупная' : '', t.m ? 'на ' + monthName(t.m).toLowerCase() : '', showDate ? dayLabel(t.date) : ''].filter(Boolean).join(', ');
   return '<button class="row" data-a="edit" data-id="' + esc(t.id) + '">'
     + '<span class="av" style="background:var(--' + (t.who || 'f') + ')">' + (INI[t.who] || 'О') + '</span>'
     + '<span class="mid"><div class="ttl">' + title + (t.rec ? ' <span style="color:var(--muted);font-weight:600">↻</span>' : '') + '</div><div class="meta">' + esc(meta) + '</div></span>'
@@ -620,7 +648,7 @@ function viewHome(){
   const inc = sum(list, 'inc'), exp = sum(list, 'exp');
   const heroStyle = v === 'f' ? 'background:var(--hero);color:var(--heroInk)' : 'background:var(--' + v + ');color:var(--onAccent)';
   const lim = limitsTotal(); const dl = daysLeft(S.month);
-  let h = header(mine() ? 'Мой бюджет' : 'Семейный бюджет') + banners() + voiceBar() + dueCard() + dayCard();
+  let h = header(mine() ? 'Мой бюджет' : 'Семейный бюджет') + banners() + voiceBar() + dueCard() + dayCard() + balCard();
   if (!mine()) h += '<div class="seg" role="tablist">' + [['f','Семья'],['s','Сергей'],['i','Ирина']].map(([k, n]) => '<button role="tab" aria-selected="' + (v === k) + '" class="' + (v === k ? 'on' : '') + '" data-a="view" data-v="' + k + '">' + n + '</button>').join('') + '</div>';
   h += '<section class="hero" style="' + heroStyle + '"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="lbl">Остаток за месяц' + (v === 'f' ? '' : ', ' + WHO[v]) + '</span>'
     + (dl ? '<span class="pill">' + dl + ' дн. до конца</span>' : '') + '</div>'
@@ -766,10 +794,10 @@ function renderMain(){
 function openTx(t, preset){
   if (!S.me){ toast('Нет доступа к базе: проверьте config.js.'); return; }
   if (t){
-    S.sheet = {kind:'tx', mode:'edit', id:t.id, rec:!!t.rec, type:t.type, amount:String(t.amount).replace('.', ','), w:cur, who:mine() ? 'm' : t.who, cat:t.cat, date:t.date, note:t.note || '', big:!!t.big, confirm:false};
+    S.sheet = {kind:'tx', mode:'edit', id:t.id, rec:!!t.rec, type:t.type, amount:String(t.amount).replace('.', ','), w:cur, who:mine() ? 'm' : t.who, cat:t.cat, date:t.date, note:t.note || '', pay:payOf(t), big:!!t.big, confirm:false};
   } else {
     const d = S.month === ym(new Date()) ? today() : S.month + '-01';
-    S.sheet = Object.assign({kind:'tx', mode:'new', type:'exp', amount:'', who:meNow() || 'f', cat:'food', date:d, note:''}, preset || {});
+    S.sheet = Object.assign({kind:'tx', mode:'new', type:'exp', amount:'', who:meNow() || 'f', cat:'food', date:d, note:'', pay:'card'}, preset || {});
   }
   renderSheet();
 }
@@ -787,6 +815,7 @@ function sheetTx(sh){
   h += '<div class="amount display' + (sh.type === 'inc' ? ' inc' : '') + '" aria-live="polite">' + (sh.type === 'inc' ? '+' : '−') + '€' + esc(sh.amount || '0') + '</div>';
   h += '<div class="who3">' + (sh.rec ? (sh.w === 'm' ? ['m'] : ['s','i','f']) : ['s','i','f','m']).map((k) => { const c = k === 'm' ? S.me : k; return '<button data-a="swho" data-v="' + k + '" aria-pressed="' + (sh.who === k) + '" style="' + (k === 'm' ? 'flex:1.25;' : '') + (sh.who === k ? 'background:var(--' + c + ');border-color:var(--' + c + ');color:var(--onAccent)' : '') + '">' + WHO[k] + '</button>'; }).join('') + '</div>'
     + '<p class="note" style="margin:-4px 2px 12px">' + (sh.who === 'm' ? 'Запись в кошельке «Мой», её видите только вы.' : 'Запись в общем кошельке, её видите вы оба.') + '</p>';
+  h += '<div class="seg" role="group" aria-label="Чем платили">' + ['card', 'cash'].map((k) => '<button class="' + (sh.pay === k ? 'on' : '') + '" aria-pressed="' + (sh.pay === k) + '" data-a="spay" data-v="' + k + '">' + PAY[k] + '</button>').join('') + '</div>';
   h += '<div class="catgrid">' + cats.map((c) => '<button class="' + (sh.cat === c.id ? 'on' : '') + '" data-a="scat" data-v="' + c.id + '" aria-pressed="' + (sh.cat === c.id) + '">' + svg(c.d, 20, 1.9) + '<span>' + c.n + '</span></button>').join('') + '</div>';
   h += '<div class="two"><label class="fld">Дата<input type="date" data-f="date" value="' + esc(sh.date) + '"></label><label class="fld">Комментарий<input type="text" data-f="note" maxlength="60" placeholder="Например, Lidl" value="' + esc(sh.note) + '"></label></div>';
   if (sh.type === 'exp' && !sh.rec) h += '<button class="check' + (sh.big ? ' on' : '') + '" role="checkbox" aria-checked="' + !!sh.big + '" data-a="big"><i>' + (sh.big ? svg('M5 12l5 5 9-10', 14, 3) : '') + '</i>Крупная покупка, не считать в дневной лимит</button>';
@@ -941,7 +970,7 @@ function sheetSettings(sh){
 function renderSheet(){
   const sh = S.sheet;
   if (!sh){ sheetRoot.innerHTML = ''; document.body.style.overflow = ''; return; }
-  const body = sh.kind === 'tx' ? sheetTx(sh) : sh.kind === 'limit' ? sheetLimit(sh) : sh.kind === 'inbox' ? sheetInbox() : sh.kind === 'plan' ? sheetPlan(sh) : sh.kind === 'goal' ? sheetGoal(sh) : sh.kind === 'manual' ? sheetManual(sh) : sheetSettings(sh);
+  const body = sh.kind === 'tx' ? sheetTx(sh) : sh.kind === 'limit' ? sheetLimit(sh) : sh.kind === 'inbox' ? sheetInbox() : sh.kind === 'plan' ? sheetPlan(sh) : sh.kind === 'goal' ? sheetGoal(sh) : sh.kind === 'bal' ? sheetBal(sh) : sh.kind === 'manual' ? sheetManual(sh) : sheetSettings(sh);
   const keep = sheetRoot.querySelector('.sheet'); const st = keep ? keep.scrollTop : 0;
   sheetRoot.innerHTML = '<div class="overlay" data-a="bgclose"><div class="sheet" role="dialog" aria-modal="true">' + body + '</div></div>';
   const ns = sheetRoot.querySelector('.sheet'); if (ns) ns.scrollTop = st;
@@ -995,14 +1024,14 @@ async function wipeAll(){
 function itDate(it){ if (it && it.at){ const d = new Date(it.at); if (!isNaN(d)) return ymd(d); } return today(); }
 function addFromParsed(p, it){
   const w = W.m.denied ? 'f' : wOf(p.who);
-  inW(w, () => putTx(uid('t'), {amount:p.amount, type:p.type, who:p.who === 'm' ? S.me : p.who, cat:p.cat, date:itDate(it), note:p.note, createdAt:Date.now(), by:S.me, src:(it && it.source) || 'voice'}));
+  inW(w, () => putTx(uid('t'), {amount:p.amount, type:p.type, who:p.who === 'm' ? S.me : p.who, cat:p.cat, date:itDate(it), note:p.note, createdAt:Date.now(), by:S.me, pay:p.pay || 'card', src:(it && it.source) || 'voice'}));
 }
 function submitVoice(text){
   const tx = String(text || '').trim(); if (!tx) return;
   const p = parsePhrase(tx, meNow());
   S.vt = ''; const inp = document.getElementById('vtext'); if (inp){ inp.value = ''; inp.blur(); }
   if (!p.amount) toast('Не расслышал сумму, введите её на клавиатуре');
-  openTx(null, {type:p.type, amount:p.amount ? String(p.amount).replace('.', ',') : '', cat:p.cat, who:p.who, note:p.note});
+  openTx(null, {type:p.type, amount:p.amount ? String(p.amount).replace('.', ',') : '', cat:p.cat, who:p.who, note:p.note, pay:p.pay});
 }
 /* запись из «Моего дня»: адрес вида #add=50;Бензин открывает заполненную форму, сохраняет человек */
 function fromHash(){
@@ -1011,7 +1040,7 @@ function fromHash(){
   try {
     const v = decodeURIComponent(m[1]); const k = v.indexOf(';'); if (k < 0) return;
     const amount = parseAmt(v.slice(0, k)); const note = v.slice(k + 1).trim().slice(0, 60); const p = parsePhrase(note, meNow());
-    openTx(null, {type:'exp', amount:amount > 0 ? String(amount).replace('.', ',') : '', cat:CATS.exp.some((c) => c.id === p.cat) ? p.cat : 'other', who:p.who, note:note});
+    openTx(null, {type:'exp', amount:amount > 0 ? String(amount).replace('.', ',') : '', cat:CATS.exp.some((c) => c.id === p.cat) ? p.cat : 'other', who:p.who, note:note, pay:p.pay});
   } catch (e) {}
 }
 window.addEventListener('hashchange', fromHash);
@@ -1048,6 +1077,22 @@ const A = {
   close: () => closeSheet(),
   bgclose: (d, el, e) => { if (e.target === el) closeSheet(); },
   stype: (d) => { S.sheet.type = d.v; renderSheet(); },
+  spay: (d) => { S.sheet.pay = d.v; renderSheet(); },
+  bal: () => { const v = (k) => { const b = balance(k); return b == null ? '' : b; }; S.sheet = {kind:'bal', bcard:v('card'), bcash:v('cash'), bmove:'', bdir:'cash'}; renderSheet(); },
+  savebal: () => {
+    if (!wReady(cur)) return;
+    const sh = S.sheet, b = Object.assign({}, S.config.bal || {});
+    [['card', sh.bcard], ['cash', sh.bcash]].forEach(([k, raw]) => { if (String(raw).trim() === ''){ delete b[k]; return; } const v = parseAmt(raw); if (balance(k) !== v) b[k] = {v:v, at:Date.now()}; });
+    S.config.bal = b; closeSheet(); saveConfig(); toast('Остаток сохранён');
+  },
+  movebal: () => {
+    if (!wReady(cur)) return;
+    const sh = S.sheet, x = parseAmt(sh.bmove); if (!(x > 0)){ toast('Введите сумму'); return; }
+    const to = sh.bdir === 'card' ? 'card' : 'cash', from = to === 'card' ? 'cash' : 'card', b = Object.assign({}, S.config.bal || {});
+    if (!b[from]){ toast('Сначала впишите, сколько сейчас ' + (from === 'card' ? 'на карте' : 'наличными')); return; }
+    const add = (k, v) => { b[k] = b[k] ? {v:Math.round((b[k].v + v) * 100) / 100, at:b[k].at} : {v:v, at:Date.now()}; };
+    add(from, -x); add(to, x); S.config.bal = b; closeSheet(); saveConfig(); toast((to === 'cash' ? 'Снято с карты: ' : 'Внесено на карту: ') + money(x));
+  },
   swho: (d) => { S.sheet.who = d.v; renderSheet(); },
   scat: (d) => { S.sheet.cat = d.v; renderSheet(); },
   quick: (d) => {
@@ -1073,7 +1118,7 @@ const A = {
     const prev = sh.mode === 'edit' ? S.tx.find((t) => t.id === id) : null;
     const to = wOf(sh.who), from = sh.mode === 'edit' ? sh.w : to;
     if (to === 'm' && W.m.denied){ wReady('m'); return; }
-    const data = {amount:amount, type:sh.type, who:to === 'm' ? S.me : sh.who, cat:sh.cat, date:sh.date || today(), note:(sh.note || '').trim().slice(0, 60), createdAt:prev && prev.createdAt ? prev.createdAt : Date.now(), by:S.me || ''};
+    const data = {amount:amount, type:sh.type, who:to === 'm' ? S.me : sh.who, cat:sh.cat, date:sh.date || today(), note:(sh.note || '').trim().slice(0, 60), createdAt:prev && prev.createdAt ? prev.createdAt : Date.now(), by:(prev && prev.by) || S.me || '', pay:sh.pay === 'cash' ? 'cash' : 'card'};
     if (prev && prev.rec) data.rec = prev.rec;
     if (prev && prev.m && prev.date === data.date && data.type === 'inc') data.m = prev.m;
     if (sh.big && sh.type === 'exp' && !data.rec) data.big = true;
@@ -1173,7 +1218,7 @@ const A = {
   inbox: () => { S.sheet = {kind:'inbox'}; renderSheet(); },
   inok: (d) => { const it = S.inbox.find((x) => x.id === d.id); if (!it) return; const p = inboxParsed(it); if (!p.amount) return; addFromParsed(p, it); delInbox(it.id); S.inbox = S.inbox.filter((x) => x.id !== it.id); renderSheet(); renderMain(); toast('Добавлено: ' + (p.type === 'inc' ? '+' : '−') + money(p.amount)); },
   inall: () => { const ok = S.inbox.filter((it) => inboxParsed(it).amount > 0); ok.forEach((it) => { addFromParsed(inboxParsed(it), it); delInbox(it.id); }); S.inbox = S.inbox.filter((it) => !ok.includes(it)); renderSheet(); renderMain(); toast('Добавлено записей: ' + ok.length); },
-  inedit: (d) => { const it = S.inbox.find((x) => x.id === d.id); if (!it) return; const p = inboxParsed(it); openTx(null, {type:p.type, amount:p.amount ? String(p.amount).replace('.', ',') : '', cat:p.cat, who:p.who, note:p.note, date:itDate(it), fromInbox:it.id}); },
+  inedit: (d) => { const it = S.inbox.find((x) => x.id === d.id); if (!it) return; const p = inboxParsed(it); openTx(null, {type:p.type, amount:p.amount ? String(p.amount).replace('.', ',') : '', cat:p.cat, who:p.who, note:p.note, pay:p.pay, date:itDate(it), fromInbox:it.id}); },
   indel: (d) => { delInbox(d.id); S.inbox = S.inbox.filter((x) => x.id !== d.id); renderSheet(); renderMain(); },
   mic: () => startMic(),
   theme: (d) => { lsSet('fb_theme', d.v === 'auto' ? null : d.v); applyTheme(); renderSheet(); },
@@ -1242,7 +1287,7 @@ onAuthStateChanged(auth, (user) => {
   fromHash();
   ['f', 'm'].forEach((w) => {
     const path = (c) => inW(w, () => col(c));
-    const after = () => { if (cur === w) renderMain(); inW(w, applyRecurring); hubMove(); hubSoon(); };
+    const after = () => { if (cur === w || mine()) renderMain(); inW(w, applyRecurring); hubMove(); hubSoon(); };
     const fail = (e) => { if (w === 'f'){ onErr(e); return; } if (e && e.code === 'permission-denied') W.m.denied = true; after(); };
     unsubs.push(onSnapshot(query(collection(fdb, path('tx')), orderBy('date', 'desc'), limit(5000)), {includeMetadataChanges: true}, (snap) => {
       W[w].tx = snap.docs.map((x) => Object.assign({}, x.data(), {id: x.id}));
@@ -1250,7 +1295,7 @@ onAuthStateChanged(auth, (user) => {
       after();
     }, fail));
     unsubs.push(onSnapshot(doc(fdb, path('config'), 'main'), {includeMetadataChanges: true}, (snap) => {
-      if (snap.exists()){ const c = snap.data() || {}; W[w].config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : [], paid: Object.assign({}, c.paid || {}), hub: c.hub || ''}; }
+      if (snap.exists()){ const c = snap.data() || {}; W[w].config = {limits: Object.assign({}, c.limits || {}), quick: Array.isArray(c.quick) ? c.quick.slice() : DEFAULT_CONFIG().quick, recurring: Array.isArray(c.recurring) ? c.recurring.slice() : [], plan: c.plan ? Object.assign({}, c.plan) : null, goals: Array.isArray(c.goals) ? c.goals.slice() : [], paid: Object.assign({}, c.paid || {}), bal: Object.assign({}, c.bal || {}), hub: c.hub || ''}; }
       if (!snap.metadata.fromCache) W[w].cfgReady = true;
       after();
     }, fail));
