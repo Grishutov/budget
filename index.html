@@ -128,6 +128,8 @@ button{ cursor:pointer; }
 
 .wal button{ display:flex; align-items:center; justify-content:center; gap:6px; }
 
+
+.tip h3{ margin:2px 0 4px; } .tip .note{ margin:0; font-size:14px; color:var(--ink); }
 .balb{ text-align:left; border:0; border-radius:14px; background:var(--bg); padding:10px 12px; min-width:0; }
 .balb b{ display:block; font-size:20px; margin:2px 0; } .balb small{ display:block; font-size:12px; color:var(--muted); }
 .balc .two{ margin:10px 0 0; grid-template-columns:1fr 1fr; }
@@ -516,6 +518,52 @@ function balCard(){
   return '<section class="card balc"><div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">Где деньги</h3><button class="link" style="padding:4px 0" data-a="bal">' + (has ? 'Изменить' : 'Вписать остаток') + '</button></div><div class="two">'
     + ['card', 'cash'].map((k) => { const b = balance(k); return '<button class="balb" data-a="bal"><small>' + PAY[k] + '</small><b' + (b < 0 ? ' style="color:var(--warn)"' : '') + '>' + (b == null ? '–' : (b < 0 ? '−' : '') + money(b)) + '</b><small>за месяц −' + money(sum(l.filter((t) => payOf(t) === k), 'exp')) + '</small></button>'; }).join('') + '</div></section>';
 }
+/* ---------- советы ----------
+   Считаются прямо на телефоне по записям за 30 дней, никуда не отправляются. */
+const times = (n) => n + ' ' + (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'раза' : 'раз');
+const plur = (n, a, b, c) => n + ' ' + (n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? b : c);
+const eur = (n) => money(Math.round(n));
+const TIPS = [
+  ['Подождите сутки', 'Захотелось чего-то дороже €50? Запишите и вернитесь к этому завтра. Часть покупок отпадёт сама.'],
+  ['Список до магазина', 'Напишите, что нужно, до выхода из дома и поешьте перед магазином. Так в корзину попадает меньше лишнего.'],
+  ['Сначала себе', 'Откладывайте в день зарплаты, а не то, что останется в конце месяца. К концу месяца обычно не остаётся ничего.'],
+  ['Отдельный счёт для цели', 'Держите накопления не на той карте, с которой платите каждый день. Что не видно, то труднее потратить.'],
+  ['Ужин на два дня', 'Готовьте сразу двойную порцию: завтра обед уже есть, и кафе не понадобится.']
+];
+function tips(){
+  const out = [], from = new Date(); from.setDate(from.getDate() - 29); const a = ymd(from), td = today();
+  from.setDate(from.getDate() - 30); const b = ymd(from);
+  const all = (mine() ? myMoney() : live()).filter((t) => everyday(t)), l = all.filter((t) => t.date >= a && t.date <= td), old = all.filter((t) => t.date >= b && t.date < a);
+  const g = (S.config.goals || []).filter((x) => goalMonth(x) > 0).sort((x, y) => goalMonth(y) - goalMonth(x))[0];
+  const gain = (v) => { if (!g) return 'За год это ' + eur(v * 12) + '.'; const d = Math.round(v / goalMonth(g) * 30); return d >= 1 ? 'Это ' + plur(d, 'день', 'дня', 'дней') + ' накоплений на «' + esc(g.title) + '» каждый месяц.' : 'За год это ' + eur(v * 12) + '.'; };
+  /* одно и то же место еды и досуга */
+  const pl = {}; l.forEach((t) => { const n = (t.note || '').trim(); if (!n || (t.cat !== 'cafe' && t.cat !== 'fun')) return; const k = n.toLowerCase(); pl[k] = pl[k] || {n:n, v:0, c:0, cat:t.cat}; pl[k].v += t.amount; pl[k].c++; });
+  const top = Object.values(pl).filter((x) => x.c >= 3 && x.v >= 15).sort((x, y) => y.v - x.v)[0];
+  if (top) out.push([esc(top.n) + ': ' + times(top.c) + ' за 30 дней', 'Ушло ' + eur(top.v) + '. ' + (top.cat === 'cafe' ? 'Замените половину на еду из дома: на ' + eur(top.v / 2) + ' лучше взять в магазине рыбу и овощи. ' : 'Попробуйте вдвое реже. ') + gain(top.v / 2)]);
+  const cf = l.filter((t) => t.cat === 'cafe'), cs = sum(cf, 'exp'), fd = sum(l.filter((t) => t.cat === 'food'), 'exp');
+  if (cf.length >= 4 && cs >= 40 && !(top && top.cat === 'cafe' && top.v > cs * .7)) out.push(['Кафе: ' + eur(cs) + ' за 30 дней', (cs > fd && fd > 0 ? 'Это больше, чем на продукты. ' : '') + 'Если пару раз в неделю готовить дома, останется примерно ' + eur(cs / 3) + ' в месяц. ' + gain(cs / 3)]);
+  const sm = l.filter((t) => t.amount <= 5), ss = sum(sm, 'exp');
+  if (sm.length >= 8 && ss >= 20) out.push(['Мелочи складываются', 'Покупок до €5 за 30 дней: ' + sm.length + ', вместе ' + eur(ss) + '. Оставьте только любимые. ' + gain(ss / 2)]);
+  if (old.length >= 10){ const c1 = byCat(l), c0 = byCat(old); const up = Object.keys(c1).map((k) => [k, c1[k] - (c0[k] || 0), c0[k] || 0]).filter((x) => x[2] > 0 && x[1] >= 30 && x[1] / x[2] >= .3).sort((x, y) => y[1] - x[1])[0];
+    if (up) out.push([cat(up[0]).n + ': на ' + eur(up[1]) + ' больше', 'За последние 30 дней ушло ' + eur(c1[up[0]]) + ', а за прошлые 30 дней ' + eur(up[2]) + '. Если это не разовая покупка, поставьте лимит во вкладке «Бюджеты».']); }
+  const d = daily(); if (d && l.length >= 5 && d.pool > 0){ const day = new Date().getDate(); if (day >= 20 && d.free > d.pool * (d.left / dim(ym(new Date()))) * 1.2) out.push(['Вы идёте лучше плана', 'До конца месяца свободно ' + eur(d.free) + '. ' + (g ? 'Переведите часть в «' + esc(g.title) + '», пока не потратилось.' : 'Отложите часть, пока не потратилось.')]); }
+  /* цель */
+  if (g){
+    const inc = planSum().inc, m = goalMonth(g), share = inc ? m / inc : 0;
+    if (g.saved - goalBase(g) < m && startM() <= ym(new Date())) out.push(['«' + esc(g.title) + '»: пора отложить', 'В этом месяце отложено ' + eur(Math.max(0, g.saved - goalBase(g))) + ' из ' + eur(m) + '. Проще всего перевести сразу после зарплаты.']);
+    if (share >= .3){ const dt = new Date(g.date + 'T12:00'); dt.setMonth(dt.getMonth() + 3); const m2 = goalMonth(Object.assign({}, g, {date:ymd(dt)})); out.push(['На цель уходит ' + Math.round(share * 100) + '% дохода', 'Это смелый темп. Если станет тяжело, не бросайте, а сдвиньте срок на 3 месяца: будет ' + eur(m2) + ' в месяц вместо ' + eur(m) + '.']); }
+  }
+  const sub = (S.config.recurring || []).filter((r) => r.type !== 'inc' && r.cat === 'fun' && r.amount > 0), sv = sub.reduce((x, r) => x + r.amount, 0);
+  if (sv >= 10) out.push(['Подписки: ' + eur(sv * 12) + ' в год', sub.map((r) => esc(r.title) + ' ' + money(r.amount)).join(', ') + ' в месяц. Раз в квартал проверяйте: всем ли пользуетесь и не хватит ли тарифа дешевле.']);
+  const ob = planSum().exp; if (ob > 0 && !(S.config.goals || []).some((x) => /подушк|запас/i.test(x.title))) out.push(['Запас на чёрный день', 'До крупных целей полезно иметь деньги хотя бы на месяц жизни. Начните с малого: заведите цель «Подушка» и кладите туда по €20–50.']);
+  if (l.length < 5) out.push(['Записывайте траты неделю', 'Пока записей мало. Через 1–2 недели здесь появятся советы по вашим покупкам: где кафе, где мелочи, что подорожало.']);
+  return out.concat(TIPS);
+}
+function tipCard(){
+  if (S.month !== ym(new Date()) || !S.cfgReady && !S.tx.length) return '';
+  const l = tips(), own = Math.max(1, l.length - TIPS.length), k = S.tip == null ? new Date().getDate() % own : S.tip % l.length;
+  return '<section class="card tip"><div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">Совет</span><button class="link" style="padding:4px 0" data-a="tip" data-v="' + (k + 1) + '">Ещё</button></div><h3>' + l[k][0] + '</h3><p class="note">' + l[k][1] + '</p></section>';
+}
 function sheetBal(sh){
   const f = (k, n, ph) => '<label class="fld">' + n + '<input id="' + k + '" type="number" inputmode="decimal" step="any" data-f="' + k + '" value="' + esc(sh[k]) + '" placeholder="' + ph + '"></label>';
   return '<div class="shead"><button class="icon" data-a="close" aria-label="Закрыть">' + svg(I.close, 20) + '</button><span class="st">Где деньги</span><span class="icon ghost"></span></div>'
@@ -666,7 +714,7 @@ function viewHome(){
         + '<b>−' + money(e) + '</b><small>' + (k === 'f' ? 'общие расходы' : 'доход +' + money(n)) + '</small></button>';
     }).join('') + '</div>';
   }
-  h += topCard(list, v === 'f' ? 'ink' : v);
+  h += tipCard() + topCard(list, v === 'f' ? 'ink' : v);
   h += '<div class="sechead"><h2>Последние операции</h2><button class="link" data-a="tab" data-v="hist">Все</button></div>';
   const recent = list.slice().sort(sorter).slice(0, 6);
   if (!recent.length) h += '<div class="list"><div class="empty"><b>Пока пусто</b>Скажите трату в микрофон или нажмите «+» внизу. Чтобы просто потыкать, загрузите пример в настройках.</div></div>';
@@ -1077,6 +1125,7 @@ const A = {
   close: () => closeSheet(),
   bgclose: (d, el, e) => { if (e.target === el) closeSheet(); },
   stype: (d) => { S.sheet.type = d.v; renderSheet(); },
+  tip: (d) => { S.tip = Number(d.v); renderMain(); },
   spay: (d) => { S.sheet.pay = d.v; renderSheet(); },
   bal: () => { const v = (k) => { const b = balance(k); return b == null ? '' : b; }; S.sheet = {kind:'bal', bcard:v('card'), bcash:v('cash'), bmove:'', bdir:'cash'}; renderSheet(); },
   savebal: () => {
